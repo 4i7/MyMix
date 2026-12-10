@@ -30,7 +30,7 @@ jobs:
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     permissions:
       contents: write
-    runs-on: self-hosted
+    runs-on: windows-2025
     env:
       RELEASE_VERSION: ${{ inputs.version || '1.0.5' }}
 
