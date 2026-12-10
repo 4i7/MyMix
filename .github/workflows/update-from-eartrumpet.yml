@@ -77,7 +77,7 @@ jobs:
 
       - name: Import EarTrumpet and reapply MyMix patch
         id: sync
-        shell: powershell
+        shell: pwsh
         run: |
           if ($env:FORCE_SYNC -eq 'true') {
             .\tools\Update-FromEarTrumpet.ps1 -UpstreamRef $env:UPSTREAM_REF -Force
