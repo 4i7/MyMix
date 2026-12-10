@@ -1,23 +1,37 @@
 name: Apply MyMix refactor
 
 on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - .github/workflows/apply-mymix.yml
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Validate without committing or pushing generated source
+        required: true
+        type: boolean
+        default: false
 
-permissions:
-  contents: write
+permissions: {}
 
 concurrency:
   group: mymix-source-maintenance
   cancel-in-progress: false
 
 jobs:
-  convert-build-commit:
-    runs-on: self-hosted
-    steps:
+  convert-build-rehearsal:
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == true)
+    permissions:
+      contents: read
+    runs-on: windows-2025
+    steps: &apply-steps
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == false }}
 
       - name: Set up NuGet
         uses: NuGet/setup-nuget@fd55a6f3b34392fa83fde1454582407d8c714123 # v4.0
@@ -36,7 +50,7 @@ jobs:
         run: .\tools\Finalize-StandaloneMyMix.ps1
 
       - name: Apply deep MyMix optimizer and public hardening
-        shell: powershell
+        shell: pwsh
         run: .\tools\Optimize-MyMix.ps1
 
       - name: Validate MyMix transform invariants
@@ -89,6 +103,7 @@ jobs:
           }
 
       - name: Commit validated source
+        if: github.event_name == 'workflow_dispatch' && inputs.dry_run == false
         shell: powershell
         run: |
           git config user.name "github-actions[bot]"
@@ -104,3 +119,10 @@ jobs:
             git push
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+
+  convert-build-commit:
+    if: github.event_name == 'workflow_dispatch' && inputs.dry_run == false
+    permissions:
+      contents: write
+    runs-on: windows-2025
+    steps: *apply-steps
