@@ -33,9 +33,6 @@ on:
     branches:
       - main
     paths:
-      - .github/workflows/apply-mymix.yml
-      - .github/workflows/update-from-eartrumpet.yml
-      - .github/workflows/release.yml
       - tools/Update-FromEarTrumpet.ps1
       - tools/Convert-ToMyMix.ps1
       - tools/Finalize-StandaloneMyMix.ps1
@@ -46,28 +43,29 @@ on:
       - tools/Test-AppInfoCacheLifetime.ps1
       - tools/Smoke-TestMyMix.ps1
 
-# Deliberately no schedule: a newly changed upstream revision must not be compiled automatically
-# on a persistent self-hosted machine merely because upstream changed.
-permissions:
-  contents: write
-  pull-requests: write
+# Deliberately no schedule: upstream changes alone must not trigger an import.
+permissions: {}
 
 concurrency:
   group: mymix-source-maintenance-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  update-build-propose:
-    runs-on: self-hosted
-    env:
+  validate-upstream:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    runs-on: windows-2025
+    env: &upstream-env
       UPSTREAM_REF: ${{ inputs.upstream_ref || 'master' }}
       FORCE_SYNC: ${{ (github.event_name == 'push' || github.event_name == 'pull_request') && 'true' || inputs.force || 'false' }}
 
-    steps:
+    steps: &upstream-steps
       - name: Checkout MyMix
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
 
       - name: Set up NuGet
         uses: NuGet/setup-nuget@fd55a6f3b34392fa83fde1454582407d8c714123 # v4.0
@@ -79,7 +77,7 @@ jobs:
 
       - name: Import EarTrumpet and reapply MyMix patch
         id: sync
-        shell: powershell
+        shell: pwsh
         run: |
           if ($env:FORCE_SYNC -eq 'true') {
             .\tools\Update-FromEarTrumpet.ps1 -UpstreamRef $env:UPSTREAM_REF -Force
@@ -161,7 +159,7 @@ jobs:
           }
 
       - name: Commit validated update branch
-        if: github.event_name != 'pull_request' && steps.sync.outputs.upstream_changed == 'true'
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.sync.outputs.upstream_changed == 'true'
         id: publish
         shell: powershell
         env:
@@ -183,7 +181,7 @@ jobs:
           "branch=$branch" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
       - name: Open or update MyMix upstream pull request
-        if: github.event_name != 'pull_request' && steps.sync.outputs.upstream_changed == 'true'
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.sync.outputs.upstream_changed == 'true'
         id: pr
         continue-on-error: true
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
@@ -207,7 +205,7 @@ jobs:
                 'Maintainer-initiated EarTrumpet upstream refresh.', '',
                 `Upstream ref: \`${process.env.UPSTREAM_REF}\``,
                 `Upstream commit: \`${process.env.UPSTREAM_SHA}\``, '',
-                'MyMix conversion, public hardening, static validation, process-watcher and AppInfo cache lifecycle/race validation, Release/x86 compilation, and startup smoke test passed on the self-hosted runner.', '',
+                'MyMix conversion, public hardening, static validation, process-watcher and AppInfo cache lifecycle/race validation, Release/x86 compilation, and startup smoke test passed on the GitHub-hosted Windows runner.', '',
                 'No GitHub Actions artifact or cache was uploaded.', '',
                 'Review upstream behavior/UI changes before merging this PR into `main`.'
               ].join('\n'),
@@ -248,3 +246,12 @@ jobs:
             if ($env:PR_URL) { $lines += "Pull request: $env:PR_URL" }
           }
           $lines -join "`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+
+  update-build-propose:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: write
+      pull-requests: write
+    runs-on: windows-2025
+    env: *upstream-env
+    steps: *upstream-steps
