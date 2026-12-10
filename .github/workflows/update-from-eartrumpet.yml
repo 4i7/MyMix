@@ -41,7 +41,6 @@ on:
       - tools/Test-MyMixRefactor.ps1
       - tools/Test-ProcessWatcherLifetime.ps1
       - tools/Test-AppInfoCacheLifetime.ps1
-      - tools/Smoke-TestMyMix.ps1
 
 # Deliberately no schedule: upstream changes alone must not trigger an import.
 permissions: {}

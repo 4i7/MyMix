@@ -39,9 +39,9 @@ function Write-RelevantApplicationEvents([DateTime]$Since, [int]$ProcessId) {
 
 $process = Start-Process -FilePath $exe -ArgumentList '--smoke-test' -PassThru
 if (-not $process.WaitForExit($TimeoutMilliseconds)) {
-    $pid = $process.Id
-    Stop-Process -Id $pid -Force -ErrorAction SilentlyContinue
-    Write-RelevantApplicationEvents -Since $started -ProcessId $pid
+    $timedOutProcessId = $process.Id
+    Stop-Process -Id $timedOutProcessId -Force -ErrorAction SilentlyContinue
+    Write-RelevantApplicationEvents -Since $started -ProcessId $timedOutProcessId
     throw "MyMix smoke test did not exit within $TimeoutMilliseconds ms."
 }
 
