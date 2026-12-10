@@ -8,14 +8,18 @@ on:
         required: true
         default: '1.0.5'
         type: string
+  pull_request:
+    branches:
+      - main
+    paths:
+      - .github/workflows/release.yml
   push:
     branches:
       - main
     paths:
       - EarTrumpet/Properties/AssemblyInfo.cs
 
-permissions:
-  contents: write
+permissions: {}
 
 concurrency:
   group: mymix-release
@@ -23,6 +27,9 @@ concurrency:
 
 jobs:
   release:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: write
     runs-on: self-hosted
     env:
       RELEASE_VERSION: ${{ inputs.version || '1.0.5' }}
@@ -33,15 +40,18 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set up NuGet
+      - &release-nuget
+        name: Set up NuGet
         uses: NuGet/setup-nuget@fd55a6f3b34392fa83fde1454582407d8c714123 # v4.0
         with:
           nuget-version: '7.9.0'
 
-      - name: Set up MSBuild
+      - &release-msbuild
+        name: Set up MSBuild
         uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3
 
-      - name: Validate release metadata and source invariants
+      - &release-metadata
+        name: Validate release metadata and source invariants
         shell: powershell
         run: |
           if ($env:RELEASE_VERSION -notmatch '^\d+\.\d+\.\d+$') {
@@ -62,7 +72,8 @@ jobs:
             throw 'Recorded EarTrumpet upstream SHA was not found.'
           }
 
-      - name: Prepare portable .NET Framework 4.6.2 reference assemblies
+      - &release-net462
+        name: Prepare portable .NET Framework 4.6.2 reference assemblies
         shell: powershell
         run: |
           $cacheBase = if ($env:RUNNER_TOOL_CACHE) { Join-Path $env:RUNNER_TOOL_CACHE 'mymix-net462-refasm\1.0.3' } else { Join-Path $env:RUNNER_TEMP 'mymix-net462-refasm\1.0.3' }
@@ -81,25 +92,30 @@ jobs:
           $targetFrameworkRoot = (Split-Path $frameworkIdentifierDir -Parent) + '\'
           "MYMIX_TARGET_FRAMEWORK_ROOT=$targetFrameworkRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - name: Build Release x86
+      - &release-build
+        name: Build Release x86
         shell: powershell
         run: |
           msbuild .\EarTrumpet\MyMix.csproj /m /p:Configuration=Release /p:Platform=x86 /p:TargetFrameworkRootPath="$env:MYMIX_TARGET_FRAMEWORK_ROOT"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Validate event-driven watcher lifetime and races
+      - &release-watcher
+        name: Validate event-driven watcher lifetime and races
         shell: powershell
         run: .\tools\Test-ProcessWatcherLifetime.ps1
 
-      - name: Validate AppInfo cache and process-generation races
+      - &release-appinfo
+        name: Validate AppInfo cache and process-generation races
         shell: powershell
         run: .\tools\Test-AppInfoCacheLifetime.ps1
 
-      - name: Smoke test MyMix startup
+      - &release-smoke
+        name: Smoke test MyMix startup
         shell: powershell
         run: .\tools\Smoke-TestMyMix.ps1
 
-      - name: Stage release ZIP and checksum
+      - &release-package
+        name: Stage release ZIP and checksum
         shell: powershell
         run: |
           $dist = Join-Path $env:RUNNER_TEMP "mymix-release-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
@@ -266,3 +282,54 @@ jobs:
             'GitHub Actions artifact/cache upload: disabled (0 bytes)',
             'Release requires source validation, Release/x86 compilation, process-watcher + AppInfo cache lifecycle/race validation, and startup smoke test before publication.'
           ) -join "`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+
+  rehearse-release:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    runs-on: windows-2025
+    steps:
+      - name: Checkout rehearsal source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Read rehearsal version from AssemblyVersion
+        shell: powershell
+        run: |
+          $assembly = [IO.File]::ReadAllText('.\EarTrumpet\Properties\AssemblyInfo.cs')
+          $match = [regex]::Match($assembly, 'AssemblyVersion\("(\d+)\.(\d+)\.(\d+)\.\d+"\)')
+          if (-not $match.Success) { throw 'AssemblyVersion was not found.' }
+          "RELEASE_VERSION=$($match.Groups[1].Value).$($match.Groups[2].Value).$($match.Groups[3].Value)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - *release-nuget
+      - *release-msbuild
+      - *release-metadata
+      - *release-net462
+      - *release-build
+      - *release-watcher
+      - *release-appinfo
+      - *release-smoke
+      - *release-package
+
+      - name: Verify local package and checksum
+        shell: powershell
+        run: |
+          $zip = Join-Path $env:MYMIX_RELEASE_DIST 'MyMix-x86.zip'
+          $expected = (Get-Content -LiteralPath (Join-Path $env:MYMIX_RELEASE_DIST 'SHA256SUMS.txt') -Raw).Trim()
+          $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($expected -cne "$hash  MyMix-x86.zip") { throw 'Package checksum mismatch.' }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+          try {
+            $names = @($archive.Entries | ForEach-Object { $_.FullName.Replace('\', '/') })
+            foreach ($name in @('MyMix.exe', 'MyMix.exe.config', 'LICENSE', 'README.md', 'PRIVACY.md', 'THIRD_PARTY_NOTICES.md')) {
+              if ($names -cnotcontains $name) { throw "Missing package entry: $name" }
+            }
+            if ((Test-Path -LiteralPath '.\Build\Release\ja-JP\MyMix.resources.dll') -and $names -cnotcontains 'ja-JP/MyMix.resources.dll') {
+              throw 'Built Japanese resource was not packaged.'
+            }
+          } finally {
+            $archive.Dispose()
+          }
