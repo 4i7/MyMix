@@ -645,6 +645,9 @@
   <data name="SettingsToggleMuteHotkeyText" xml:space="preserve">
     <value>既定の出力のミュートを切り替える</value>
   </data>
+  <data name="SettingsCycleOutputDeviceHotkeyText" xml:space="preserve">
+    <value>次の再生デバイスに切り替える</value>
+  </data>
   <data name="SettingsVolumeStepText" xml:space="preserve">
     <value>音量変更幅</value>
   </data>
@@ -656,8 +659,5 @@
   </data>
   <data name="SettingsUseGlobalMouseWheelHook" xml:space="preserve">
     <value>フライアウトを開いている間、スクロールして音量を変更</value>
-  </data>
-  <data name="SettingsCycleOutputDeviceHotkeyText" xml:space="preserve">
-    <value>次の再生デバイスに切り替える</value>
   </data>
 </root>

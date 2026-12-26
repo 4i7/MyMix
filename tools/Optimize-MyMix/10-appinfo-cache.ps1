@@ -233,6 +233,7 @@ namespace EarTrumpet.DataModel.AppInformation
         }
     }
 }
+
 '@
 
 Assert-Contains 'EarTrumpet/DataModel/AppInformation/AppInformationFactory.cs' 'ConcurrentDictionary<int, Lazy<ProcessAppInfoEntry>>'

@@ -48,6 +48,24 @@ $registry = [regex]::Replace($registry, '(?ms)        public bool HasKey\(string
             }
         }
 '@)
+$oldDecode = '            return Serializer.FromString<T>(data);'
+$safeDecode = @'
+            try
+            {
+                var value = Serializer.FromString<T>(data);
+                return (object)value == null ? defaultValue : value;
+            }
+            catch (InvalidOperationException)
+            {
+                // Invalid XML or a mismatched type must not invalidate the other settings.
+                return defaultValue;
+            }
+'@
+if ($registry.Contains($oldDecode)) {
+    $registry = $registry.Replace($oldDecode, $safeDecode)
+} elseif (-not $registry.Contains($safeDecode)) {
+    throw 'Unexpected registry setting decoder; review the upstream change.'
+}
 $registry = [regex]::Replace($registry, '(?ms)        static T ReadSetting<T>\(string key, T defaultValue\)\s*\{.*?\n        \}(?=\s*static void WriteSetting)', @'
         static T ReadSetting<T>(string key, T defaultValue)
         {

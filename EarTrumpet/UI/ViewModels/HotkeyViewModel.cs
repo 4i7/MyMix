@@ -1,4 +1,4 @@
-﻿using EarTrumpet.Interop.Helpers;
+using EarTrumpet.Interop.Helpers;
 using System;
 using System.Windows;
 using System.Windows.Input;
@@ -28,13 +28,14 @@ namespace EarTrumpet.UI.ViewModels
         }
 
         private readonly Action<HotkeyData> _save;
-        private HotkeyData _hotkey;
+        private readonly HotkeyData _hotkey;
         private HotkeyData _savedHotkey;
 
         public HotkeyViewModel(HotkeyData hotkey, Action<HotkeyData> save)
         {
-            _hotkey = hotkey;
-            _savedHotkey = new HotkeyData { Key = hotkey.Key, Modifiers = hotkey.Modifiers };
+            // Editing must not mutate the settings object or the registered dictionary key.
+            _hotkey = hotkey.Copy();
+            _savedHotkey = hotkey.Copy();
             _save = save;
 
             SetHotkeyText();
@@ -110,10 +111,11 @@ namespace EarTrumpet.UI.ViewModels
                 SetHotkeyText();
             }
 
-            if (_hotkey != _savedHotkey)
+            if (!_hotkey.Equals(_savedHotkey))
             {
-                _save(_hotkey);
-                _savedHotkey = new HotkeyData { Key = _hotkey.Key, Modifiers = _hotkey.Modifiers };
+                // Transfer a snapshot, not the editor's repeatedly reused object.
+                _save(_hotkey.Copy());
+                _savedHotkey = _hotkey.Copy();
             }
             HotkeyManager.Current.Resume();
         }

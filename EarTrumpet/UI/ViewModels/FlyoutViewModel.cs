@@ -171,9 +171,14 @@ namespace EarTrumpet.UI.ViewModels
                 {
                     // We found the device in AllDevices which was not in Devices.
                     // Thus: We are collapsed and can dump the single device in Devices:
+                    // Close any popup before removing its visual anchor.
+                    Dialog.IsVisible = false;
+                    foreach (var previous in Devices)
+                    {
+                        previous.Apps.CollectionChanged -= Apps_CollectionChanged;
+                    }
                     Devices.Clear();
-                    foundAllDevice.Apps.CollectionChanged += Apps_CollectionChanged;
-                    Devices.Add(foundAllDevice);
+                    AddDevice(foundAllDevice);
                 }
             }
             UpdateTextVisibility();

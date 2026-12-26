@@ -62,6 +62,10 @@ jobs:
           msbuild .\EarTrumpet\MyMix.csproj /m /p:Configuration=Release /p:Platform=x86 /p:TargetFrameworkRootPath="$env:MYMIX_TARGET_FRAMEWORK_ROOT"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Validate settings, hotkey editing and flyout subscriptions
+        shell: powershell
+        run: .\tools\Test-MyMixBehavior.ps1
+
       - name: Validate event-driven watcher lifetime and races
         shell: powershell
         run: .\tools\Test-ProcessWatcherLifetime.ps1

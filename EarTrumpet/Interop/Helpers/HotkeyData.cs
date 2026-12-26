@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Windows.Forms;
 
 namespace EarTrumpet.Interop.Helpers
@@ -25,6 +25,8 @@ namespace EarTrumpet.Interop.Helpers
         }
 
         public HotkeyData() { }
+
+        public HotkeyData Copy() => new HotkeyData { Key = Key, Modifiers = Modifiers };
 
         public override string ToString()
         {
@@ -57,13 +59,13 @@ namespace EarTrumpet.Interop.Helpers
 
         public override bool Equals(object obj)
         {
-            var other = (HotkeyData)obj;
-            return other.Key == Key && other.Modifiers == Modifiers;
+            var other = obj as HotkeyData;
+            return other != null && other.Key == Key && other.Modifiers == Modifiers;
         }
 
         public override int GetHashCode()
         {
-            return ToString().GetHashCode();
+            unchecked { return ((int)Key * 397) ^ (int)Modifiers; }
         }
 
         public bool IsEmpty => Key == Keys.None && Modifiers == Keys.None;

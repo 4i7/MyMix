@@ -588,6 +588,7 @@ namespace EarTrumpet.DataModel
         }
     }
 }
+
 '@
 
 Assert-Contains 'EarTrumpet/DataModel/ProcessWatcherService.cs' 'ProcessWatchStatus'
