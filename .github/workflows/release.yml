@@ -6,17 +6,13 @@ on:
       version:
         description: Release version (must match AssemblyVersion major.minor.patch)
         required: true
-        default: '1.0.5'
+        default: '1.0.6'
         type: string
   pull_request:
     branches:
       - main
     paths:
       - .github/workflows/release.yml
-  push:
-    branches:
-      - main
-    paths:
       - EarTrumpet/Properties/AssemblyInfo.cs
 
 permissions: {}
@@ -27,18 +23,19 @@ concurrency:
 
 jobs:
   release:
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == '4i7/MyMix' && toJSON(github.event.repository.private) == 'false'
     permissions:
       contents: write
     runs-on: windows-2025
     env:
-      RELEASE_VERSION: ${{ inputs.version || '1.0.5' }}
+      RELEASE_VERSION: ${{ inputs.version }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - &release-nuget
         name: Set up NuGet
@@ -58,17 +55,19 @@ jobs:
             throw 'Release version must be numeric major.minor.patch.'
           }
           $assembly = [IO.File]::ReadAllText('.\EarTrumpet\Properties\AssemblyInfo.cs')
-          $match = [regex]::Match($assembly, 'AssemblyVersion\("(\d+)\.(\d+)\.(\d+)\.\d+"\)')
-          if (-not $match.Success) { throw 'AssemblyVersion was not found.' }
-          $assemblyRelease = "$($match.Groups[1].Value).$($match.Groups[2].Value).$($match.Groups[3].Value)"
-          if ($assemblyRelease -ne $env:RELEASE_VERSION) {
-            throw "Release version $env:RELEASE_VERSION does not match AssemblyVersion $assemblyRelease."
+          $assemblyVersions = [regex]::Matches($assembly, 'AssemblyVersion\("([^"]+)"\)')
+          $fileVersions = [regex]::Matches($assembly, 'AssemblyFileVersion\("([^"]+)"\)')
+          $expectedVersion = "$env:RELEASE_VERSION.0"
+          if ($assemblyVersions.Count -ne 1 -or $fileVersions.Count -ne 1 -or
+              $assemblyVersions[0].Groups[1].Value -cne $expectedVersion -or
+              $fileVersions[0].Groups[1].Value -cne $expectedVersion) {
+            throw "AssemblyVersion and AssemblyFileVersion must both match $expectedVersion."
           }
           .\tools\Test-MyMixRefactor.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $marker = [IO.File]::ReadAllText('.\.mymix-converted')
-          if ($marker -notmatch '(?m)^upstream=File-New-Project/EarTrumpet@[0-9a-f]{40}$') {
+          if ([regex]::Matches($marker, '(?m)^upstream=File-New-Project/EarTrumpet@[0-9a-f]{40}\r?$').Count -ne 1) {
             throw 'Recorded EarTrumpet upstream SHA was not found.'
           }
 
@@ -133,10 +132,10 @@ jobs:
             if (-not (Test-Path -LiteralPath $source)) { throw "Required release file is missing: $source" }
             Copy-Item -LiteralPath $source -Destination $payload
           }
-          if (Test-Path -LiteralPath '.\Build\Release\ja-JP\MyMix.resources.dll') {
-            New-Item -ItemType Directory -Path (Join-Path $payload 'ja-JP') -Force | Out-Null
-            Copy-Item -LiteralPath '.\Build\Release\ja-JP\MyMix.resources.dll' -Destination (Join-Path $payload 'ja-JP')
-          }
+          $jaSource = '.\Build\Release\ja-JP\MyMix.resources.dll'
+          if (-not (Test-Path -LiteralPath $jaSource -PathType Leaf)) { throw "Required Japanese release resource is missing: $jaSource" }
+          New-Item -ItemType Directory -Path (Join-Path $payload 'ja-JP') -Force | Out-Null
+          Copy-Item -LiteralPath $jaSource -Destination (Join-Path $payload 'ja-JP')
           foreach ($doc in @('LICENSE', 'README.md', 'PRIVACY.md', 'THIRD_PARTY_NOTICES.md')) {
             Copy-Item -LiteralPath (Join-Path '.' $doc) -Destination $payload
           }
@@ -148,7 +147,56 @@ jobs:
           "MYMIX_RELEASE_DIST=$dist" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Write-Host "MyMix-x86.zip SHA256: $hash"
 
-      - name: Create or reuse draft release
+      - &release-verify-package
+        name: Verify local package and checksum
+        shell: powershell
+        run: |
+          $exe = (Resolve-Path -LiteralPath '.\Build\Release\MyMix.exe').Path
+          $expectedVersion = "$env:RELEASE_VERSION.0"
+          if ([Reflection.AssemblyName]::GetAssemblyName($exe).Version.ToString() -cne $expectedVersion) {
+            throw 'Built executable AssemblyVersion mismatch.'
+          }
+          $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
+          $builtVersion = "$($info.FileMajorPart).$($info.FileMinorPart).$($info.FileBuildPart).$($info.FilePrivatePart)"
+          if ($builtVersion -cne $expectedVersion) { throw 'Built executable FileVersion mismatch.' }
+          $exeHash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+          $jaSource = '.\Build\Release\ja-JP\MyMix.resources.dll'
+          if (-not (Test-Path -LiteralPath $jaSource -PathType Leaf)) { throw "Required Japanese build resource is missing: $jaSource" }
+          $jaHash = (Get-FileHash -LiteralPath $jaSource -Algorithm SHA256).Hash
+          $zip = Join-Path $env:MYMIX_RELEASE_DIST 'MyMix-x86.zip'
+          $expected = (Get-Content -LiteralPath (Join-Path $env:MYMIX_RELEASE_DIST 'SHA256SUMS.txt') -Raw).Trim()
+          $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($expected -cne "$hash  MyMix-x86.zip") { throw 'Package checksum mismatch.' }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+          try {
+            # Windows PowerShell can store ZIP paths with backslashes. Use the
+            # actual unique entry selected by its normalized name for every hash.
+            $requiredEntries = @{}
+            foreach ($name in @('MyMix.exe', 'MyMix.exe.config', 'LICENSE', 'README.md', 'PRIVACY.md', 'THIRD_PARTY_NOTICES.md', 'ja-JP/MyMix.resources.dll')) {
+              $matches = @($archive.Entries | Where-Object { $_.FullName.Replace('\', '/') -ieq $name })
+              if ($matches.Count -eq 0) { throw "Missing package entry: $name" }
+              if ($matches.Count -ne 1) { throw "Ambiguous package entry: $name" }
+              if ($matches[0].FullName.Replace('\', '/') -cne $name) { throw "Noncanonical package entry: $name" }
+              $requiredEntries[$name] = $matches[0]
+            }
+            $packagedExe = $requiredEntries['MyMix.exe'].Open()
+            try {
+              if ((Get-FileHash -InputStream $packagedExe -Algorithm SHA256).Hash -cne $exeHash) {
+                throw 'Packaged executable does not match verified build output.'
+              }
+            } finally { $packagedExe.Dispose() }
+            $packagedJa = $requiredEntries['ja-JP/MyMix.resources.dll'].Open()
+            try {
+              if ((Get-FileHash -InputStream $packagedJa -Algorithm SHA256).Hash -cne $jaHash) {
+                throw 'Packaged Japanese resource does not match verified build output.'
+              }
+            } finally { $packagedJa.Dispose() }
+          } finally {
+            $archive.Dispose()
+          }
+
+      - name: Create new draft release
         id: draft
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
@@ -159,26 +207,23 @@ jobs:
             const repo = context.repo.repo;
             const tag = `v${process.env.RELEASE_VERSION}`;
             const marker = fs.readFileSync('.mymix-converted', 'utf8');
-            const upstream = marker.match(/^upstream=File-New-Project\/EarTrumpet@([0-9a-f]{40})$/m);
-            if (!upstream) throw new Error('Recorded EarTrumpet upstream SHA was not found.');
+            const upstream = [...marker.matchAll(/^upstream=File-New-Project\/EarTrumpet@([0-9a-f]{40})\r?$/gm)];
+            if (upstream.length !== 1) throw new Error('Expected exactly one recorded EarTrumpet upstream SHA.');
+            const zipSha = require('crypto').createHash('sha256').update(fs.readFileSync(require('path').join(process.env.MYMIX_RELEASE_DIST, 'MyMix-x86.zip'))).digest('hex');
             const body = [
               'MyMix is an independent, unofficial derivative of EarTrumpet.',
               '',
               'Changes in this release:',
-              '- Fix the remaining pre-publication process-exit race where an already-exited candidate could briefly be published as Watching before the Exited event was delivered.',
-              '- Fix AppInfo cache lifetime handling so PID reuse cannot reuse metadata from a different process generation.',
-              '- Make process watcher publication, exit observation, and callback transfer generation-safe under races and access failures.',
-              '- Add deterministic AppInfo/process-generation regression coverage and gate releases on those tests.',
-              '- Apply the configured 1-10% volume step to mouse-wheel changes on in-window device/app sliders as well as the taskbar icon.',
-              '- Keep the non-editable 1-10% slider, simplify its label, and remove redundant 1%/10% endpoint captions.',
-              '- Remove the volume-step ComboBox path that could leak the settings-search placeholder into the control.',
-              '- Keep the gentler logarithmic volume curve while preserving the existing display-domain volume path.',
-              '- Event-driven process lifetime tracking removes the periodic process-watcher polling wake-up.',
-              '- Optional hotkeys can toggle default-output mute and switch to the next playback device.',
-              '- Windows sign-in startup remains explicitly opt-in.',
-              '- Upstream regeneration preserves MyMix-specific release/startup metadata and rejects semantic drift.',
+              '- Recover an individually corrupt setting without erasing valid neighboring values or overwriting the stored data.',
+              '- Stop obsolete device subscriptions from accumulating when switching flyout devices; preserve popup behavior.',
+              '- Isolate mutable hotkey edit values from registered shortcuts, and handle native registration/release failures and paused edits.',
+              '- Release managed ownership of moved audio sessions when they reach terminal expiration; preserve reversible native expiry.',
+              '- Use the existing volume-step setting for the flyout global wheel hook and expose the localized slider label to accessibility.',
+              '- Defer flyout creation until first demand and reuse the initialized window. In an isolated same-binary eager-proxy comparison with zero audio devices, pre-first-open private bytes decreased from 31.30 to 21.87 MiB (about 30%), while first open increased from about 85 to 205 ms (+120 ms). No sustained memory reduction after opening, no user-PC result, and no general speed claim.',
               '',
-              `EarTrumpet upstream: \`${upstream[1]}\``,
+              `EarTrumpet upstream: \`${upstream[0][1]}\``,
+              `MyMix source commit: \`${context.sha}\``,
+              `MyMix-x86.zip SHA-256: \`${zipSha}\``,
               'Build: standalone Windows x86 / .NET Framework 4.6.2 target',
               'Privacy: no automatic telemetry, crash-report upload, or feedback upload',
               '',
@@ -188,44 +233,38 @@ jobs:
               'See the bundled `LICENSE`, `THIRD_PARTY_NOTICES.md`, and `PRIVACY.md` before redistribution or diagnostic sharing.'
             ].join('\n');
 
-            async function ensureTagRef() {
-              try {
-                const existingRef = (await github.rest.git.getRef({ owner, repo, ref: `tags/${tag}` })).data;
-                if (existingRef.object.type !== 'commit') {
-                  throw new Error(`${tag} is not a lightweight commit tag; refusing to retarget it automatically.`);
-                }
-                if (existingRef.object.sha !== context.sha) {
-                  await github.rest.git.updateRef({ owner, repo, ref: `tags/${tag}`, sha: context.sha, force: true });
-                }
-              } catch (refError) {
-                if (refError.status !== 404) throw refError;
-                await github.rest.git.createRef({ owner, repo, ref: `refs/tags/${tag}`, sha: context.sha });
+            const currentMain = (await github.rest.git.getRef({ owner, repo, ref: 'heads/main' })).data;
+            if (currentMain.object.sha !== context.sha) throw new Error('main changed after this release was dispatched; refusing a stale release.');
+
+            // Include drafts and every page. Do not overwrite an existing draft, release, or asset.
+            const releases = await github.paginate(github.rest.repos.listReleases, { owner, repo, per_page: 100 });
+            if (releases.some(item => item.tag_name === tag)) {
+              throw new Error(`${tag} already has a release or draft; refusing to overwrite it.`);
+            }
+
+            try {
+              const existingRef = (await github.rest.git.getRef({ owner, repo, ref: `tags/${tag}` })).data;
+              if (existingRef.object.type !== 'commit' || existingRef.object.sha !== context.sha) {
+                throw new Error(`${tag} already points elsewhere; refusing to retarget it.`);
               }
-            }
-
-            const releases = (await github.rest.repos.listReleases({ owner, repo, per_page: 100 })).data;
-            let release = releases.find(item => item.tag_name === tag);
-
-            if (release && !release.draft) {
-              core.setFailed(`${tag} is already published; refusing to overwrite it.`);
-              return;
-            }
-
-            await ensureTagRef();
-
-            if (release) {
-              release = (await github.rest.repos.updateRelease({ owner, repo, release_id: release.id, target_commitish: context.sha, name: `MyMix ${process.env.RELEASE_VERSION}`, body, draft: true, prerelease: false })).data;
-            } else {
-              release = (await github.rest.repos.createRelease({ owner, repo, tag_name: tag, target_commitish: context.sha, name: `MyMix ${process.env.RELEASE_VERSION}`, body, draft: true, prerelease: false })).data;
+            } catch (refError) {
+              if (refError.status !== 404) throw refError;
+              await github.rest.git.createRef({ owner, repo, ref: `refs/tags/${tag}`, sha: context.sha });
             }
 
             const finalRef = (await github.rest.git.getRef({ owner, repo, ref: `tags/${tag}` })).data;
             if (finalRef.object.type !== 'commit' || finalRef.object.sha !== context.sha) {
               throw new Error(`${tag} does not point to the validated release commit ${context.sha}.`);
             }
+            const release = (await github.rest.repos.createRelease({ owner, repo, tag_name: tag, target_commitish: context.sha, name: `MyMix ${process.env.RELEASE_VERSION}`, body, draft: true, prerelease: false })).data;
+            // GitHub documents target_commitish as unused when the tag already exists.
+            // The resolved tag above, and the readbacks at upload/publication, bind the exact SHA.
+            if (!Number.isSafeInteger(release.id) || release.id <= 0 || !release.draft || release.tag_name !== tag || release.name !== `MyMix ${process.env.RELEASE_VERSION}` || release.prerelease) {
+              throw new Error('Created draft release identity mismatch.');
+            }
             return String(release.id);
 
-      - name: Upload release assets
+      - name: Upload new release assets
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           RELEASE_ID: ${{ steps.draft.outputs.result }}
@@ -233,39 +272,79 @@ jobs:
           script: |
             const fs = require('fs');
             const path = require('path');
+            const crypto = require('crypto');
             const owner = context.repo.owner;
             const repo = context.repo.repo;
+            const tag = `v${process.env.RELEASE_VERSION}`;
             const release_id = Number(process.env.RELEASE_ID);
-            if (!Number.isInteger(release_id)) throw new Error('Draft release ID is invalid.');
+            if (!Number.isSafeInteger(release_id) || release_id <= 0) throw new Error('Draft release ID is invalid.');
             const release = (await github.rest.repos.getRelease({ owner, repo, release_id })).data;
-            if (!release.draft) throw new Error('Refusing to replace assets on a published release.');
+            const ref = (await github.rest.git.getRef({ owner, repo, ref: `tags/${tag}` })).data;
+            if (ref.object.type !== 'commit' || ref.object.sha !== context.sha || !release.draft || release.tag_name !== tag || release.prerelease ||
+                release.name !== `MyMix ${process.env.RELEASE_VERSION}`) throw new Error('Draft release identity mismatch; refusing asset upload.');
 
-            const existing = (await github.rest.repos.listReleaseAssets({ owner, repo, release_id, per_page: 100 })).data;
-            for (const asset of existing) {
-              if (asset.name === 'MyMix-x86.zip' || asset.name === 'SHA256SUMS.txt') await github.rest.repos.deleteReleaseAsset({ owner, repo, asset_id: asset.id });
-            }
+            const existing = await github.paginate(github.rest.repos.listReleaseAssets, { owner, repo, release_id, per_page: 100 });
+            if (existing.length !== 0) throw new Error('Draft already has assets; refusing replacement.');
 
             const uploadBase = release.upload_url.replace('{?name,label}', '');
             for (const [name, contentType] of [['MyMix-x86.zip', 'application/zip'], ['SHA256SUMS.txt', 'text/plain']]) {
-              const file = path.join(process.env.MYMIX_RELEASE_DIST, name);
-              const data = fs.readFileSync(file);
+              const data = fs.readFileSync(path.join(process.env.MYMIX_RELEASE_DIST, name));
+              const digest = 'sha256:' + crypto.createHash('sha256').update(data).digest('hex');
               const url = `${uploadBase}?name=${encodeURIComponent(name)}`;
-              await github.request({ method: 'POST', url, headers: { 'content-type': contentType, 'content-length': data.length }, data });
+              const asset = (await github.request({ method: 'POST', url, headers: { 'content-type': contentType, 'content-length': data.length }, data })).data;
+              if (!Number.isSafeInteger(asset.id) || asset.id <= 0 || asset.name !== name || asset.size !== data.length ||
+                  asset.state !== 'uploaded' || (asset.digest && asset.digest !== digest)) {
+                throw new Error(`Upload response metadata mismatch: ${name}.`);
+              }
+              core.info(`Uploaded ${asset.id}: ${name}, ${data.length} bytes, ${digest}`);
             }
 
-      - name: Publish validated release
+      - name: Verify and publish validated release
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           RELEASE_ID: ${{ steps.draft.outputs.result }}
         with:
           script: |
+            const fs = require('fs');
+            const path = require('path');
+            const crypto = require('crypto');
             const owner = context.repo.owner;
             const repo = context.repo.repo;
+            const tag = `v${process.env.RELEASE_VERSION}`;
             const release_id = Number(process.env.RELEASE_ID);
-            const assets = (await github.rest.repos.listReleaseAssets({ owner, repo, release_id, per_page: 100 })).data;
-            const names = new Set(assets.map(a => a.name));
-            if (!names.has('MyMix-x86.zip') || !names.has('SHA256SUMS.txt')) throw new Error('Required release assets are missing; draft will not be published.');
+            if (!Number.isSafeInteger(release_id) || release_id <= 0) throw new Error('Draft release ID is invalid.');
+            const expected = new Map();
+            for (const name of ['MyMix-x86.zip', 'SHA256SUMS.txt']) {
+              const data = fs.readFileSync(path.join(process.env.MYMIX_RELEASE_DIST, name));
+              expected.set(name, { size: data.length, digest: 'sha256:' + crypto.createHash('sha256').update(data).digest('hex') });
+            }
+            const checksum = fs.readFileSync(path.join(process.env.MYMIX_RELEASE_DIST, 'SHA256SUMS.txt'), 'utf8').trim();
+            if (checksum !== `${expected.get('MyMix-x86.zip').digest.slice(7)}  MyMix-x86.zip`) throw new Error('Local package checksum no longer matches.');
+
+            async function verifyRelease(draft) {
+              const ref = (await github.rest.git.getRef({ owner, repo, ref: `tags/${tag}` })).data;
+              if (ref.object.type !== 'commit' || ref.object.sha !== context.sha) throw new Error('Release tag identity changed.');
+              const release = (await github.rest.repos.getRelease({ owner, repo, release_id })).data;
+              if (release.id !== release_id || release.draft !== draft || release.prerelease ||
+                  release.tag_name !== tag || release.name !== `MyMix ${process.env.RELEASE_VERSION}`) throw new Error('Release identity mismatch.');
+
+              const assets = await github.paginate(github.rest.repos.listReleaseAssets, { owner, repo, release_id, per_page: 100 });
+              if (assets.length !== expected.size || new Set(assets.map(a => a.name)).size !== expected.size) throw new Error('Required release assets are missing; draft will not be published.');
+              for (const asset of assets) {
+                const wanted = expected.get(asset.name);
+                if (!wanted || asset.state !== 'uploaded' || asset.size !== wanted.size || asset.digest !== wanted.digest) {
+                  throw new Error(`Server asset size/digest verification failed: ${asset.name}.`);
+                }
+                core.info(`${draft ? 'Draft verified' : 'Published verified'}: ${asset.name}, ${asset.size} bytes, ${asset.digest}`);
+              }
+              core.info(`${tag} -> ${context.sha}; release: ${release.html_url}`);
+            }
+
+            await verifyRelease(true);
+            const currentMain = (await github.rest.git.getRef({ owner, repo, ref: 'heads/main' })).data;
+            if (currentMain.object.sha !== context.sha) throw new Error('main changed during release preparation; keeping the draft unpublished.');
             await github.rest.repos.updateRelease({ owner, repo, release_id, draft: false, prerelease: false });
+            await verifyRelease(false);
 
       - name: Clean local release output
         if: always()
@@ -285,11 +364,11 @@ jobs:
             "Version: v$env:RELEASE_VERSION",
             'Distribution: GitHub Release assets',
             'GitHub Actions artifact/cache upload: disabled (0 bytes)',
-            'Release requires source validation, Release/x86 compilation, process-watcher + AppInfo cache lifecycle/race validation, and startup smoke test before publication.'
+            'Release requires source validation, Release/x86 compilation, lifecycle and behavioral regressions, startup smoke test, package and server asset hash verification before publication.'
           ) -join "`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
 
   rehearse-release:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && github.repository == '4i7/MyMix' && toJSON(github.event.repository.private) == 'false'
     permissions:
       contents: read
     runs-on: windows-2025
@@ -319,23 +398,4 @@ jobs:
       - *release-smoke
       - *release-package
 
-      - name: Verify local package and checksum
-        shell: powershell
-        run: |
-          $zip = Join-Path $env:MYMIX_RELEASE_DIST 'MyMix-x86.zip'
-          $expected = (Get-Content -LiteralPath (Join-Path $env:MYMIX_RELEASE_DIST 'SHA256SUMS.txt') -Raw).Trim()
-          $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($expected -cne "$hash  MyMix-x86.zip") { throw 'Package checksum mismatch.' }
-          Add-Type -AssemblyName System.IO.Compression.FileSystem
-          $archive = [IO.Compression.ZipFile]::OpenRead($zip)
-          try {
-            $names = @($archive.Entries | ForEach-Object { $_.FullName.Replace('\', '/') })
-            foreach ($name in @('MyMix.exe', 'MyMix.exe.config', 'LICENSE', 'README.md', 'PRIVACY.md', 'THIRD_PARTY_NOTICES.md')) {
-              if ($names -cnotcontains $name) { throw "Missing package entry: $name" }
-            }
-            if ((Test-Path -LiteralPath '.\Build\Release\ja-JP\MyMix.resources.dll') -and $names -cnotcontains 'ja-JP/MyMix.resources.dll') {
-              throw 'Built Japanese resource was not packaged.'
-            }
-          } finally {
-            $archive.Dispose()
-          }
+      - *release-verify-package
