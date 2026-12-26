@@ -55,6 +55,7 @@ function Assert-NotContains([string]$RelativePath, [string]$Needle) {
 . (Resolve-RepoPath 'tools/Optimize-MyMix/09-icon-cache.ps1')
 . (Resolve-RepoPath 'tools/Optimize-MyMix/10-appinfo-cache.ps1')
 . (Resolve-RepoPath 'tools/Optimize-MyMix/11-audio-callback-coalescing.ps1')
+. (Resolve-RepoPath 'tools/Optimize-MyMix/11b-moved-session-expiry.ps1')
 . (Resolve-RepoPath 'tools/Optimize-MyMix/12-resource-trim.ps1')
 . (Resolve-RepoPath 'tools/Optimize-MyMix/12b-public-icon-cleanup.ps1')
 . (Resolve-RepoPath 'tools/Optimize-MyMix/13-public-hardening.ps1')

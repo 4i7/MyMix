@@ -31,6 +31,8 @@ on:
       - tools/Smoke-TestMyMix.ps1
       - tools/Test-HotkeyEditing.ps1
       - tools/Test-MyMixBehavior.ps1
+      - tools/Test-MovedSessionExpiry.ps1
+      - tools/Measure-MyMixProcess.ps1
       - tools/tests/**
       - .mymix-converted
   push:
@@ -51,6 +53,8 @@ on:
       - tools/Smoke-TestMyMix.ps1
       - tools/Test-HotkeyEditing.ps1
       - tools/Test-MyMixBehavior.ps1
+      - tools/Test-MovedSessionExpiry.ps1
+      - tools/Measure-MyMixProcess.ps1
       - tools/tests/**
       - .mymix-converted
 
@@ -278,7 +282,7 @@ jobs:
           elseif ($env:BUILD_OUTCOME -ne 'success') { $lines += 'Release x86 build failed. Nothing was published.' }
           elseif ($env:WATCHER_OUTCOME -ne 'success') { $lines += 'Process-watcher lifetime/race stress validation failed. Nothing was published.' }
           elseif ($env:APPINFO_OUTCOME -ne 'success') { $lines += 'AppInfo cache/process-generation lifecycle validation failed. Nothing was published.' }
-          elseif ($env:BEHAVIOR_OUTCOME -ne 'success') { $lines += 'Settings, hotkey, or flyout regression validation failed. Nothing was published.' }
+          elseif ($env:BEHAVIOR_OUTCOME -ne 'success') { $lines += 'Runtime regression or measurement self-test validation failed. Nothing was published.' }
           elseif ($env:SMOKE_OUTCOME -ne 'success') { $lines += 'Startup smoke test failed. Nothing was published.' }
           elseif ($env:UPSTREAM_CHANGED -ne 'true') { $lines += 'Clean regeneration, lifecycle/race validation, build, and startup smoke test passed.' }
           elseif ($env:EVENT_NAME -in @('pull_request','push')) { throw 'Unexpected upstream change during pinned, read-only validation.' }

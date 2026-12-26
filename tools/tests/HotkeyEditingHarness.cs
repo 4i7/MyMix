@@ -53,7 +53,11 @@ namespace EarTrumpet.Interop.Helpers
         public void Initialize(Action<Message> callback) { _callback = callback; }
         public static void SendHotkey(Keys key)
         {
-            _callback(Message.Create(IntPtr.Zero, User32.WM_HOTKEY, IntPtr.Zero, new IntPtr(((int)key << 16) | 2)));
+            SendHotkey(key, User32.LastIdForKey((uint)key));
+        }
+        public static void SendHotkey(Keys key, int id)
+        {
+            _callback(Message.Create(IntPtr.Zero, User32.WM_HOTKEY, new IntPtr(id), new IntPtr(((int)key << 16) | 2)));
         }
     }
 }
@@ -64,14 +68,33 @@ namespace EarTrumpet.Interop
     {
         public const int WM_HOTKEY = 0x0312;
         public struct WINDOWPLACEMENT { public int length; }
-        public static readonly Dictionary<int, uint> Registrations = new Dictionary<int, uint>();
+        // Keep every successful registration, even with the same ID. A dictionary would
+        // conceal duplicate native calls (RegisterHotKey can retain the earlier registration).
+        public static readonly List<KeyValuePair<int, uint>> Registrations = new List<KeyValuePair<int, uint>>();
+        private static readonly Dictionary<uint, int> _lastIds = new Dictionary<uint, int>();
+        public static int RegisterCalls { get; private set; }
+        public static int UnregisterCalls { get; private set; }
+        public static bool FailNextRegister;
+        public static bool FailNextUnregister;
+        public static int LastIdForKey(uint key) { int id; return _lastIds.TryGetValue(key, out id) ? id : 0; }
         public static bool RegisterHotKey(IntPtr window, int id, uint modifiers, uint key)
         {
             if (modifiers != 2u) throw new InvalidOperationException("Incorrect modifier for test shortcut");
-            Registrations[id] = key;
+            RegisterCalls++;
+            _lastIds[key] = id;
+            if (FailNextRegister) { FailNextRegister = false; return false; }
+            Registrations.Add(new KeyValuePair<int, uint>(id, key));
             return true;
         }
-        public static bool UnregisterHotKey(IntPtr window, int id) { return Registrations.Remove(id); }
+        public static bool UnregisterHotKey(IntPtr window, int id)
+        {
+            UnregisterCalls++;
+            if (FailNextUnregister) { FailNextUnregister = false; return false; }
+            var index = Registrations.FindIndex(entry => entry.Key == id);
+            if (index < 0) return false;
+            Registrations.RemoveAt(index);
+            return true;
+        }
     }
 }
 
@@ -124,7 +147,7 @@ public static class HotkeyEditingHarness
     private static void ExpectRegistration(Keys key)
     {
         if (key == Keys.None) Check(User32.Registrations.Count == 0, "Expected no native registrations");
-        else Check(User32.Registrations.Count == 1 && User32.Registrations.ContainsValue((uint)key), "Incorrect native registration");
+        else Check(User32.Registrations.Count == 1 && User32.Registrations[0].Value == (uint)key, "Incorrect native registration count/value: " + User32.Registrations.Count);
     }
     private static void ExpectSetting(AppSettings settings, Keys key, int writes)
     {
@@ -145,6 +168,7 @@ public static class HotkeyEditingHarness
         var fired = 0;
         settings.FlyoutHotkeyTyped += () => fired++;
         var editor = new HotkeyViewModel(settings.FlyoutHotkey, value => settings.FlyoutHotkey = value);
+        var initialRegisterCalls = User32.RegisterCalls;
         try
         {
             Focus(editor);
@@ -158,6 +182,7 @@ public static class HotkeyEditingHarness
             throw new Exception("Empty -> A edit tried to unregister a mutated, unregistered key");
         }
         ExpectSetting(settings, Keys.A, 1);
+        Check(User32.RegisterCalls == initialRegisterCalls + 1, "Initial save registered the same native ID twice");
         Win32Window.SendHotkey(Keys.A);
         Check(fired == 1, "Committed A shortcut no longer dispatches");
         Console.WriteLine("PASS empty -> A");
@@ -232,9 +257,96 @@ public static class HotkeyEditingHarness
         ExpectRegistration(Keys.None);
         Console.WriteLine("PASS dictionary keys owned by manager; duplicate registration refcounts unchanged");
     }
+    private static void RunNativeLifecycle()
+    {
+        var manager = HotkeyManager.Current;
+        var a = Shortcut(Keys.A);
+        var fired = 0;
+        Action<HotkeyData> handler = key => fired++;
+        manager.KeyPressed += handler;
+        // Pause is not an opportunity to install keys. Resume must install just once.
+        var registerCalls = User32.RegisterCalls;
+        manager.Pause();
+        manager.Pause();
+        manager.Register(a);
+        manager.Register(a);
+        ExpectRegistration(Keys.None);
+        Check(User32.RegisterCalls == registerCalls, "Register touched native API while paused");
+        manager.Resume();
+        manager.Resume();
+        ExpectRegistration(Keys.A);
+        Check(User32.RegisterCalls == registerCalls + 1, "Repeated resume or shared refs installed duplicate native registrations");
+        var id = User32.LastIdForKey((uint)Keys.A);
+        Win32Window.SendHotkey(Keys.A, id + 100);
+        Win32Window.SendHotkey(Keys.A, id);
+        Check(fired == 1, "Stale WM_HOTKEY ID dispatched");
+        var unregisterCalls = User32.UnregisterCalls;
+        manager.Pause();
+        manager.Pause();
+        ExpectRegistration(Keys.None);
+        Win32Window.SendHotkey(Keys.A, id);
+        Check(fired == 1, "Queued message escaped edit pause");
+        manager.Unregister(a);
+        Check(User32.UnregisterCalls == unregisterCalls + 1, "Unregister repeated an already released native registration");
+        manager.Resume();
+        ExpectRegistration(Keys.A);
+        manager.Unregister(a);
+        ExpectRegistration(Keys.None);
+        Console.WriteLine("PASS idempotent pause/resume, refcounts, and stale messages");
+
+        User32.FailNextRegister = true;
+        registerCalls = User32.RegisterCalls;
+        manager.Register(a);
+        ExpectRegistration(Keys.None);
+        Win32Window.SendHotkey(Keys.A);
+        Check(fired == 1, "Rejected native registration dispatched");
+        manager.Pause();
+        manager.Resume();
+        manager.Resume();
+        ExpectRegistration(Keys.A);
+        Check(User32.RegisterCalls == registerCalls + 2, "Rejected registration was not retried exactly once on the next resume");
+        Win32Window.SendHotkey(Keys.A);
+        Check(fired == 2, "Retried registration did not dispatch");
+        Console.WriteLine("PASS native RegisterHotKey false and retry");
+
+        User32.FailNextUnregister = true;
+        registerCalls = User32.RegisterCalls;
+        manager.Pause();
+        ExpectRegistration(Keys.A); // Native failure is not pretend-success.
+        Win32Window.SendHotkey(Keys.A);
+        Check(fired == 2, "Retained native hotkey dispatched while paused");
+        manager.Resume();
+        ExpectRegistration(Keys.A);
+        Check(User32.RegisterCalls == registerCalls, "Failed native release led to duplicate registration on resume");
+        User32.FailNextUnregister = true;
+        manager.Unregister(a);
+        ExpectRegistration(Keys.A);
+        Win32Window.SendHotkey(Keys.A);
+        Check(fired == 2, "Logically removed hotkey still dispatched after failed native release");
+        manager.Pause();
+        manager.Resume();
+        ExpectRegistration(Keys.None);
+        manager.KeyPressed -= handler;
+        Console.WriteLine("PASS native UnregisterHotKey false is retained, suppressed and retried");
+    }
+    private static void RunSaveFailure()
+    {
+        var manager = HotkeyManager.Current;
+        var a = Shortcut(Keys.A);
+        manager.Register(a);
+        var editor = new HotkeyViewModel(a, value => { throw new ApplicationException("forced save failure"); });
+        Focus(editor);
+        Edit(editor, Input.Key.B);
+        try { Blur(editor); throw new Exception("Expected save failure was not propagated"); }
+        catch (ApplicationException) { }
+        ExpectRegistration(Keys.A);
+        manager.Unregister(a);
+        ExpectRegistration(Keys.None);
+        Console.WriteLine("PASS save exception resumes existing native registration");
+    }
     public static int Main()
     {
-        try { RunEditing(); RunEqualityAndRegistration(); return 0; }
+        try { RunEditing(); RunEqualityAndRegistration(); RunNativeLifecycle(); RunSaveFailure(); return 0; }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
     }
 }
