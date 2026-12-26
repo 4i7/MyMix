@@ -1,0 +1,108 @@
+name: Isolated lazy flyout Windows proof
+
+# A new workflow_dispatch-only file would not necessarily be runnable before it
+# exists on main. This draft PR proof runs only for the dedicated same-repo branch.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+    paths:
+      - .github/workflows/lazy-flyout-proof.yml
+      - tools/Test-LazyFlyoutWindowsProof.ps1
+      - tools/tests/LazyFlyoutWindowsProof.cs
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lazy-flyout-proof-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  public-windows-proof:
+    if: github.repository == '4i7/MyMix' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'nova/mymix-lazy-proof-20261227' && github.event.repository.private == false
+    runs-on: windows-2025
+    timeout-minutes: 12
+    env:
+      PROOF_HEAD: ${{ github.event.pull_request.head.sha }}
+      PROOF_BASE: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - name: Checkout exact proof PR head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          path: proof
+          persist-credentials: false
+
+      - name: Verify proof-only branch and exact PR refs
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:GITHUB_WORKSPACE 'proof'
+          if ((git -C $root rev-parse HEAD).Trim() -cne $env:PROOF_HEAD -or $LASTEXITCODE -ne 0) { throw 'Proof checkout identity mismatch.' }
+          $expectedBase = '0065f7ee014ed67197c4ba8be6f6addb23715965'
+          $subject = 'cc76bf930af13fd5819d964856ce450bf9c9cb08'
+          $expectedSubjectTree = '480b1cab4ddcaae8397cde6dbd12410782205c59'
+          if ($env:PROOF_BASE -cne $expectedBase) { throw 'Proof PR base must be the exact reviewed pre-#30 main.' }
+          $parents = @((git -C $root rev-list --parents -n 1 HEAD).Trim() -split ' ')
+          if ($LASTEXITCODE -ne 0 -or $parents.Count -ne 2 -or $parents[0] -cne $env:PROOF_HEAD -or $parents[1] -cne $subject) { throw 'Require exactly one proof commit directly atop the pinned #30 subject.' }
+          $subjectTree = (git -C $root rev-parse "$subject^{tree}").Trim()
+          if ($LASTEXITCODE -ne 0 -or $subjectTree -cne $expectedSubjectTree) { throw 'Pinned subject tree mismatch.' }
+          git -C $root merge-base --is-ancestor $expectedBase $subject
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned subject is not descended from the pinned PR base.' }
+          # Name-status, not just filenames: the three proof files must be additions.
+          $proofAdditions = @(
+            "A`t.github/workflows/lazy-flyout-proof.yml",
+            "A`ttools/Test-LazyFlyoutWindowsProof.ps1",
+            "A`ttools/tests/LazyFlyoutWindowsProof.cs"
+          )
+          $approvedSubjectChanges = @(
+            "M`tEarTrumpet/App.xaml",
+            "M`tEarTrumpet/App.xaml.cs",
+            "M`ttools/Optimize-MyMix.ps1",
+            "A`ttools/Optimize-MyMix/22-lazy-flyout.ps1",
+            "M`ttools/Test-MyMixRefactor.ps1"
+          )
+          $proofChanges = @(git -C $root diff --no-renames --name-status "$subject..$($env:PROOF_HEAD)")
+          if ($LASTEXITCODE -ne 0 -or $proofChanges.Count -ne 3 -or @($proofChanges | Where-Object { $_ -cnotin $proofAdditions }).Count -ne 0) { throw 'Direct subject-to-proof diff must be exactly the three test-only additions.' }
+          $expectedPrChanges = $approvedSubjectChanges + $proofAdditions
+          $prChanges = @(git -C $root diff --no-renames --name-status "$expectedBase..$($env:PROOF_HEAD)")
+          if ($LASTEXITCODE -ne 0 -or $prChanges.Count -ne 8 -or @($prChanges | Where-Object { $_ -cnotin $expectedPrChanges }).Count -ne 0) { throw 'Exact base-to-head diff must be the five approved #30 changes plus the three proof additions.' }
+          Write-Host "Verified direct subject diff: $($proofChanges.Count); exact base diff: $($prChanges.Count)"
+          Write-Host "Proof head $env:PROOF_HEAD base $env:PROOF_BASE"
+
+      - name: Checkout immutable #30 subject separately
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: cc76bf930af13fd5819d964856ce450bf9c9cb08
+          fetch-depth: 1
+          path: subject
+          persist-credentials: false
+
+      - name: Set up NuGet
+        uses: NuGet/setup-nuget@fd55a6f3b34392fa83fde1454582407d8c714123 # v4.0
+        with:
+          nuget-version: '7.9.0'
+
+      - name: Set up MSBuild
+        uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3
+
+      - name: Prepare portable .NET Framework 4.6.2 references
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP ('mymix-lazy-refs-' + [Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $root | Out-Null
+          nuget install Microsoft.NETFramework.ReferenceAssemblies.net462 -Version 1.0.3 -NonInteractive -DirectDownload -ExcludeVersion -OutputDirectory $root
+          if ($LASTEXITCODE -ne 0) { throw 'Portable reference assembly restore failed.' }
+          $mscorlib = Get-ChildItem -LiteralPath $root -Filter mscorlib.dll -Recurse -File | Select-Object -First 1
+          if (-not $mscorlib) { throw 'mscorlib.dll references not found.' }
+          $frameworkRoot = (Split-Path (Split-Path $mscorlib.Directory.FullName -Parent) -Parent) + '\'
+          "MYMIX_TARGET_FRAMEWORK_ROOT=$frameworkRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Run proof-only build and paired native window observations
+        shell: pwsh
+        run: '& .\proof\tools\Test-LazyFlyoutWindowsProof.ps1 -SourceRoot .\subject'
