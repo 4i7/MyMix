@@ -117,15 +117,98 @@ jobs:
         shell: powershell
         run: |
           Set-StrictMode -Version Latest
+
+          function Assert-TrackedCheckout([string]$root, [string]$expectedSha, [string]$phase) {
+            $head = (git -C $root rev-parse HEAD).Trim()
+            if ($LASTEXITCODE -ne 0 -or $head -cne $expectedSha) { throw "$phase checkout commit identity mismatch." }
+            git -C $root diff --cached --quiet HEAD --
+            if ($LASTEXITCODE -ne 0) { throw "$phase tracked index differs from the pinned commit." }
+            $dirtyPaths = @(git -C $root diff --name-only HEAD --)
+            if ($LASTEXITCODE -ne 0) { throw "$phase could not inspect tracked content." }
+            if ($dirtyPaths.Count -eq 0) { return }
+
+            # This exact old blob contains a lone CRLF blank line in an otherwise
+            # LF Git blob. A normal text/eol=crlf checkout normalizes that line
+            # on clean-filter hashing before any build. No other dirty path,
+            # content, or raw checkout bytes are permitted.
+            $knownPath = 'EarTrumpet/Interop/Helpers/SingleInstanceAppMutex.cs'
+            if ($expectedSha -cne $env:BASELINE_SHA -or $dirtyPaths.Count -ne 1 -or
+                $dirtyPaths[0] -cne $knownPath) {
+              Write-Host "$phase unexpected tracked diff: $($dirtyPaths -join ', ')"
+              throw 'Unexpected tracked changes in benchmark checkout.'
+            }
+            $pinnedBlob = (git -C $root rev-parse "HEAD:$knownPath").Trim()
+            if ($LASTEXITCODE -ne 0 -or $pinnedBlob -cne 'c1f34a96c93178d3917f38f9ee1a9f5df406cdf6') {
+              throw 'Known normalization no longer matches the pinned baseline blob.'
+            }
+            $knownFile = Join-Path $root $knownPath
+            $filteredBlob = (git -C $root hash-object "--path=$knownPath" $knownFile).Trim()
+            if ($LASTEXITCODE -ne 0 -or $filteredBlob -cne '9fe4f990c4b85d2cb9afae2b7ca52929a338bddc' -or
+                (Get-FileHash -LiteralPath $knownFile -Algorithm SHA256).Hash -cne '41CD11933E8E984F5E09B43F3422366283C0FD1599D1DB3DE9972284F39DA955') {
+              throw 'Known normalization does not match the exact clean-filter blob and raw checkout bytes.'
+            }
+            git -C $root diff --ignore-space-at-eol --quiet HEAD -- $knownPath
+            if ($LASTEXITCODE -ne 0) { throw 'Known baseline normalization is not solely end-of-line whitespace.' }
+            Write-Host "$phase pinned baseline normalization: $knownPath ($pinnedBlob -> $filteredBlob)"
+          }
+
+          function Get-TrackedSnapshot([string]$root) {
+            # These pinned trees contain regular files with printable ASCII paths;
+            # reject other modes/path shapes rather than silently omit evidence.
+            $entries = @(git -C $root -c core.quotepath=false ls-files --stage)
+            if ($LASTEXITCODE -ne 0 -or $entries.Count -eq 0) { throw 'Could not enumerate tracked files.' }
+            $snapshot = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+            foreach ($entry in $entries) {
+              if ($entry -notmatch '^100(644|755) [0-9a-f]{40} 0\t([\x20-\x7e]+)$') { throw "Unsupported tracked entry: $entry" }
+              $name = $Matches[2]
+              if ($name.Contains('"') -or $name.Contains('\')) { throw "Unsupported tracked path: $name" }
+              $file = Join-Path $root $name
+              $info = Get-Item -LiteralPath $file -Force
+              if ($info.PSIsContainer -or ($info.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw "Expected a regular tracked file: $name"
+              }
+              $snapshot.Add($name, (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash)
+            }
+            return ,$snapshot
+          }
+
+          function Get-SnapshotFingerprint($snapshot) {
+            [string[]]$names = @($snapshot.Keys)
+            [Array]::Sort($names, [StringComparer]::Ordinal)
+            $lines = @($names | ForEach-Object { $_ + [char]9 + $snapshot[$_] })
+            $bytes = [Text.Encoding]::UTF8.GetBytes(($lines -join [char]10))
+            $sha256 = [Security.Cryptography.SHA256]::Create()
+            try { return [BitConverter]::ToString($sha256.ComputeHash($bytes)).Replace('-', '') }
+            finally { $sha256.Dispose() }
+          }
+
+          function Assert-SameTrackedBytes($before, $after) {
+            $changed = @()
+            foreach ($name in $before.Keys) {
+              if (-not $after.ContainsKey($name) -or $before[$name] -cne $after[$name]) { $changed += $name }
+            }
+            foreach ($name in $after.Keys) {
+              if (-not $before.ContainsKey($name)) { $changed += $name }
+            }
+            if ($changed.Count -ne 0) {
+              Write-Host "Build changed tracked paths: $($changed -join ', ')"
+              throw 'Build changed tracked source bytes.'
+            }
+          }
+
           foreach ($item in @(@{ Folder = 'bench-baseline'; Sha = $env:BASELINE_SHA }, @{ Folder = 'bench-candidate'; Sha = $env:CANDIDATE_SHA })) {
             $root = Join-Path $env:GITHUB_WORKSPACE $item.Folder
             Push-Location -LiteralPath $root
             try {
+              Assert-TrackedCheckout $root $item.Sha 'Pre-build'
+              $before = Get-TrackedSnapshot $root
+              Write-Host "$($item.Folder) pre-build tracked files: $($before.Count), raw manifest SHA256: $(Get-SnapshotFingerprint $before)"
               msbuild .\EarTrumpet\MyMix.csproj /m /p:Configuration=Release /p:Platform=x86 /p:TargetFrameworkRootPath="$env:MYMIX_TARGET_FRAMEWORK_ROOT"
               if ($LASTEXITCODE -ne 0) { throw "Release x86 build failed: $($item.Folder)" }
-              if ((git rev-parse HEAD).Trim() -cne $item.Sha -or $LASTEXITCODE -ne 0) { throw 'Build changed commit identity.' }
-              git diff --quiet HEAD --
-              if ($LASTEXITCODE -ne 0) { throw 'Build changed tracked source.' }
+              $after = Get-TrackedSnapshot $root
+              Assert-SameTrackedBytes $before $after
+              Assert-TrackedCheckout $root $item.Sha 'Post-build'
+              Write-Host "$($item.Folder) post-build tracked files: $($after.Count), raw manifest SHA256: $(Get-SnapshotFingerprint $after)"
               $exe = Join-Path $root 'Build/Release/MyMix.exe'
               if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Expected Release x86 executable was not built.' }
               $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
