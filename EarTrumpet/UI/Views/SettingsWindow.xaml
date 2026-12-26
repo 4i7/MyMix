@@ -196,6 +196,7 @@
                         <TextBlock Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center" Style="{StaticResource BodyText}" Text="{Binding VolumeStepDisplayText}" />
                     </Grid>
                     <Slider Width="280"
+                            AutomationProperties.Name="{Binding VolumeStepText}"
                             Margin="0,8,0,0"
                             Minimum="1"
                             Maximum="10"

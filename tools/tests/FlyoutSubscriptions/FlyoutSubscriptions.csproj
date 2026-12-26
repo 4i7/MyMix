@@ -5,6 +5,9 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../../EarTrumpet/BindableBase.cs" Link="BindableBase.cs" />
+    <Compile Include="../../../EarTrumpet/AppSettings.cs" Link="AppSettings.cs" />
+    <Compile Include="../../../EarTrumpet/DataModel/Storage/ISettingsBag.cs" Link="ISettingsBag.cs" />
+    <Compile Include="../../../EarTrumpet/Extensions/FloatExtensions.cs" Link="FloatExtensions.cs" />
     <Compile Include="../../../EarTrumpet/UI/ViewModels/ModalDialogViewModel.cs" Link="ModalDialogViewModel.cs" />
     <Compile Include="../../../EarTrumpet/UI/ViewModels/FlyoutViewModel.cs" Link="FlyoutViewModel.cs" />
     <Compile Include="../../../EarTrumpet/UI/Helpers/FlyoutViewState.cs" Link="FlyoutViewState.cs" />

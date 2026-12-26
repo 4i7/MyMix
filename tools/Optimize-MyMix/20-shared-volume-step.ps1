@@ -52,6 +52,20 @@ if ($slider.Contains($oldWheel)) {
 }
 Write-SharedStepText $sliderPath $slider
 
+# The optional global hook handles wheel events outside the flyout while it is
+# open. It must honor the same cached setting as tray and in-window wheel events.
+$flyoutPath = 'EarTrumpet/UI/ViewModels/FlyoutViewModel.cs'
+$flyout = Read-SharedStepText $flyoutPath
+$oldGlobalWheel = 'existing.IncrementVolume(Math.Sign(e.Delta) * 2);'
+$newGlobalWheel = 'existing.IncrementVolume(Math.Sign(e.Delta) * _settings.VolumeStep);'
+$oldGlobalCount = [regex]::Matches($flyout, [regex]::Escape($oldGlobalWheel)).Count
+if ($oldGlobalCount -eq 1) {
+    $flyout = $flyout.Replace($oldGlobalWheel, $newGlobalWheel)
+} elseif ($oldGlobalCount -ne 0 -or [regex]::Matches($flyout, [regex]::Escape($newGlobalWheel)).Count -ne 1) {
+    throw 'Flyout global wheel handler no longer matches the expected source shape.'
+}
+Write-SharedStepText $flyoutPath $flyout
+
 # Keep the label short because the current percentage is already shown beside it.
 Set-SharedStepResxString 'EarTrumpet/Properties/Resources.resx' 'SettingsVolumeStepText' 'Volume step'
 Set-SharedStepResxString 'EarTrumpet/Properties/Resources.ja-JP.resx' 'SettingsVolumeStepText' (ConvertFrom-SharedStepCodePoints @(0x97F3,0x91CF,0x5909,0x66F4,0x5E45))
@@ -77,17 +91,29 @@ if ($endpointMatches.Count -eq 1) {
 } elseif ($settings.Contains('Text="1%"') -or $settings.Contains('Text="10%"')) {
     throw 'Volume-step endpoint labels remain but the expected block shape changed.'
 }
+# Match the existing volume-step slider and bind its accessible name to the same
+# localized string as the visible label (no new setting or translation).
+$sliderAnchor = '<Slider Width="280"'
+$sliderName = 'AutomationProperties.Name="{Binding VolumeStepText}"'
+if (-not $settings.Contains($sliderName)) {
+    if ([regex]::Matches($settings, [regex]::Escape($sliderAnchor)).Count -ne 1) { throw 'Volume step Slider anchor changed.' }
+    $newLine = if ($settings.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $settings = $settings.Replace($sliderAnchor, $sliderAnchor + $newLine + '                            ' + $sliderName)
+}
 Write-SharedStepText $settingsPath $settings
 
 # Behavioral/UI invariants.
 $sliderFinal = Read-SharedStepText $sliderPath
 if (-not $sliderFinal.Contains($newWheel)) { throw 'In-window wheel handling does not use the configured VolumeStep.' }
 if ($sliderFinal.Contains($oldWheel)) { throw 'Hard-coded in-window wheel step remains.' }
+$flyoutFinal = Read-SharedStepText $flyoutPath
+if ([regex]::Matches($flyoutFinal, [regex]::Escape($newGlobalWheel)).Count -ne 1 -or $flyoutFinal.Contains($oldGlobalWheel)) { throw 'Global wheel handling does not use the configured VolumeStep.' }
 $settingsFinal = Read-SharedStepText $settingsPath
+if (-not [regex]::IsMatch($settingsFinal, '<Slider Width="280"\s+AutomationProperties\.Name="\{Binding VolumeStepText\}"')) { throw 'Volume-step slider is missing its localized accessible name.' }
 if (-not $settingsFinal.Contains('Text="{Binding VolumeStepDisplayText}"')) { throw 'Current volume-step percentage display is missing.' }
 if ($settingsFinal.Contains('Text="1%"') -or $settingsFinal.Contains('Text="10%"')) { throw 'Redundant volume-step endpoint labels remain.' }
 if (-not (Read-SharedStepText 'EarTrumpet/Properties/Resources.resx').Contains('<value>Volume step</value>')) { throw 'Neutral volume-step label is incorrect.' }
 $expectedJa = '<value>' + (ConvertFrom-SharedStepCodePoints @(0x97F3,0x91CF,0x5909,0x66F4,0x5E45)) + '</value>'
 if (-not (Read-SharedStepText 'EarTrumpet/Properties/Resources.ja-JP.resx').Contains($expectedJa)) { throw 'Japanese volume-step label is incorrect.' }
 
-Write-Host 'Shared tray/in-window volume step and concise settings UI repair passed.'
+Write-Host 'Shared tray/in-window/global volume step and concise accessible settings UI repair passed.'
