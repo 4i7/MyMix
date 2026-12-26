@@ -28,6 +28,14 @@ foreach ($path in @('EarTrumpet/Assets/Icon-Light.ico','EarTrumpet/Assets/Icon-D
 Assert-NotContains 'EarTrumpet/App.xaml.cs' 'RenderMode.SoftwareOnly'
 Assert-Contains 'EarTrumpet/App.xaml.cs' '--smoke-test'
 Assert-Contains 'EarTrumpet/App.xaml.cs' 'DispatcherPriority.ApplicationIdle'
+Assert-Contains 'EarTrumpet/App.xaml' 'ShutdownMode="OnExplicitShutdown"'
+Assert-Contains 'EarTrumpet/App.xaml.cs' 'Settings.FlyoutHotkeyTyped += () => OpenFlyout(InputType.Keyboard);'
+Assert-Contains 'EarTrumpet/App.xaml.cs' '_trayIcon.PrimaryInvoke += (_, type) => OpenFlyout(type);'
+Assert-Contains 'EarTrumpet/App.xaml.cs' 'private bool EnsureFlyoutInitialized()'
+Assert-Contains 'EarTrumpet/App.xaml.cs' '!_isStartupComplete || _isFlyoutInitializing || IsShuttingDown || Dispatcher.HasShutdownStarted'
+Assert-Contains 'EarTrumpet/App.xaml.cs' '_flyoutViewModel == null || _flyoutViewModel.State == FlyoutViewState.Hidden'
+Assert-NotContains 'EarTrumpet/App.xaml.cs' '_flyoutViewModel = new FlyoutViewModel('
+Assert-Contains 'EarTrumpet/App.xaml.cs' 'FlyoutWindow != null || _flyoutViewModel != null || !EnsureFlyoutInitialized()'
 
 # Mixer UI / peak path: visible-only 30 FPS, no backlog, no audio-path queueing.
 $peaks = 'EarTrumpet/UI/ViewModels/DeviceCollectionViewModel.cs'

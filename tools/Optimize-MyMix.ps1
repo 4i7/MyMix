@@ -66,6 +66,7 @@ function Assert-NotContains([string]$RelativePath, [string]$Needle) {
 . (Resolve-RepoPath 'tools/Optimize-MyMix/19-display-volume-curve.ps1')
 . (Resolve-RepoPath 'tools/Optimize-MyMix/20-shared-volume-step.ps1')
 . (Resolve-RepoPath 'tools/Optimize-MyMix/21-hotkey-edit-isolation.ps1')
+. (Resolve-RepoPath 'tools/Optimize-MyMix/22-lazy-flyout.ps1')
 
 Write-Text '.mymix-optimized' "version=5`npeak_meter=30fps-visible-aggregate-smoothed-single-binding`ntrace_release=disabled`naddons=removed`nchannels=removed`nlocales=neutral+ja-JP`nvm_lifetime=explicit-dispose`nicon_cache=bounded-frozen`nappinfo_cache=per-process`naudio_callbacks=coalesced`npublic_hardening=unbranded-icons-safe-finalizer-smoke-test`nprocess_watcher=event-driven-process-exit-disposable-registrations`ncontrol_shortcuts=mute-cycle-output-configurable-step`nvolume_control=logarithmic-3.5-display-step`nvolume_step=shared-tray-and-slider`nstartup=opt-in-hkcu-run`n"
 
