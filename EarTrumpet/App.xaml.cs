@@ -34,6 +34,8 @@ namespace EarTrumpet
 
         private static readonly Stopwatch s_appTimer = Stopwatch.StartNew();
         private FlyoutViewModel _flyoutViewModel;
+        private bool _isStartupComplete;
+        private bool _isFlyoutInitializing;
 
         private ShellNotifyIcon _trayIcon;
         private WindowHolder _mixerWindow;
@@ -142,12 +144,6 @@ namespace EarTrumpet
             _trayIcon = new ShellNotifyIcon(new TaskbarIconSource(CollectionViewModel));
             Exit += (_, __) => _trayIcon.IsVisible = false;
             CollectionViewModel.TrayPropertyChanged += () => _trayIcon.SetTooltip(CollectionViewModel.GetTrayToolTip());
-
-            _flyoutViewModel = new FlyoutViewModel(CollectionViewModel, () => _trayIcon.SetFocus(), Settings);
-            FlyoutWindow = new FlyoutWindow(_flyoutViewModel);
-            // Initialize the FlyoutWindow last because its Show/Hide cycle will pump messages, causing UI frames
-            // to be executed, breaking the assumption that startup is complete.
-            FlyoutWindow.Initialize();
         }
 
         private void CompleteStartup()
@@ -155,7 +151,7 @@ namespace EarTrumpet
             _mixerWindow = new WindowHolder(CreateMixerExperience);
             _settingsWindow = new WindowHolder(CreateSettingsExperience);
 
-            Settings.FlyoutHotkeyTyped += () => _flyoutViewModel.OpenFlyout(InputType.Keyboard);
+            Settings.FlyoutHotkeyTyped += () => OpenFlyout(InputType.Keyboard);
             Settings.MixerHotkeyTyped += () => _mixerWindow.OpenOrClose();
             Settings.SettingsHotkeyTyped += () => _settingsWindow.OpenOrBringToFront();
             Settings.AbsoluteVolumeUpHotkeyTyped += AbsoluteVolumeIncrement;
@@ -164,22 +160,90 @@ namespace EarTrumpet
             Settings.CycleOutputDeviceHotkeyTyped += CollectionViewModel.CycleDefaultDevice;
             Settings.RegisterHotkeys();
 
-            _trayIcon.PrimaryInvoke += (_, type) => _flyoutViewModel.OpenFlyout(type);
+            _trayIcon.PrimaryInvoke += (_, type) => OpenFlyout(type);
             _trayIcon.SecondaryInvoke += (_, args) => _trayIcon.ShowContextMenu(GetTrayContextMenuItems(), args.Point);
             _trayIcon.TertiaryInvoke += (_, __) => CollectionViewModel.ToggleDefaultMute();
             _trayIcon.Scrolled += trayIconScrolled;
             _trayIcon.SetTooltip(CollectionViewModel.GetTrayToolTip());
             _trayIcon.IsVisible = true;
+            _isStartupComplete = true;
 
             if (_isSmokeTest)
             {
-                Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() => Shutdown(0)));
+                // Exercise the deferred WPF creation path as well as tray-only startup.
+                Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+                {
+                    if (FlyoutWindow != null || _flyoutViewModel != null || !EnsureFlyoutInitialized())
+                    {
+                        Shutdown(1);
+                        return;
+                    }
+
+                    var window = FlyoutWindow;
+                    if (_flyoutViewModel.State != FlyoutViewState.Hidden ||
+                        !EnsureFlyoutInitialized() || !ReferenceEquals(window, FlyoutWindow))
+                    {
+                        Shutdown(1);
+                        return;
+                    }
+
+                    Shutdown(0);
+                }));
+            }
+        }
+
+        private bool EnsureFlyoutInitialized()
+        {
+            if (!_isStartupComplete || _isFlyoutInitializing || IsShuttingDown || Dispatcher.HasShutdownStarted)
+            {
+                return false;
+            }
+
+            if (FlyoutWindow != null)
+            {
+                return true;
+            }
+
+            // Initialize pumps messages during Show/Hide. Suppress reentrant tray/hotkey requests
+            // until the sole window has completed initialization, then reuse it on subsequent opens.
+            _isFlyoutInitializing = true;
+            try
+            {
+                var viewModel = new FlyoutViewModel(CollectionViewModel, () => _trayIcon.SetFocus(), Settings);
+                var window = new FlyoutWindow(viewModel);
+                window.Initialize();
+                if (IsShuttingDown || Dispatcher.HasShutdownStarted)
+                {
+                    return false;
+                }
+
+                _flyoutViewModel = viewModel;
+                FlyoutWindow = window;
+                return true;
+            }
+            catch (Exception ex) when (IsCriticalFontLoadFailure(ex))
+            {
+                ErrorReporter.LogWarning(ex);
+                OnCriticalFontLoadFailure();
+                return false;
+            }
+            finally
+            {
+                _isFlyoutInitializing = false;
+            }
+        }
+
+        private void OpenFlyout(InputType inputType)
+        {
+            if (EnsureFlyoutInitialized())
+            {
+                _flyoutViewModel.OpenFlyout(inputType);
             }
         }
 
         private void trayIconScrolled(object _, int wheelDelta)
         {
-            if (Settings.UseScrollWheelInTray && (!Settings.UseGlobalMouseWheelHook || _flyoutViewModel.State == FlyoutViewState.Hidden))
+            if (Settings.UseScrollWheelInTray && (!Settings.UseGlobalMouseWheelHook || _flyoutViewModel == null || _flyoutViewModel.State == FlyoutViewState.Hidden))
             {
                 var hWndTray = WindowsTaskbar.GetTrayToolbarWindowHwnd();
                 var hWndTooltip = User32.SendMessage(hWndTray, User32.TB_GETTOOLTIPS, IntPtr.Zero, IntPtr.Zero);
