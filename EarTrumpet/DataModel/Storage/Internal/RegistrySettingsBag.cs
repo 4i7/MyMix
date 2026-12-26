@@ -32,7 +32,16 @@ namespace EarTrumpet.DataModel.Storage.Internal
                 return defaultValue;
             }
 
-            return Serializer.FromString<T>(data);
+            try
+            {
+                var value = Serializer.FromString<T>(data);
+                return (object)value == null ? defaultValue : value;
+            }
+            catch (InvalidOperationException)
+            {
+                // Invalid XML or a mismatched type must not invalidate the other settings.
+                return defaultValue;
+            }
         }
 
         public void Set<T>(string key, T value)

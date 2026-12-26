@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Windows.Forms;
@@ -53,8 +53,10 @@ namespace EarTrumpet.Interop.Helpers
             }
             else
             {
-                entry = _data[hotkey] = new Entry { Id = ++_lastId, Hotkey = hotkey };
-                User32.RegisterHotKey(_window.Handle, entry.Id, hotkey.GetInteropModifiers(), (uint)hotkey.Key);
+                // The manager owns an unexposed snapshot: mutable caller values cannot rehash the entry.
+                var snapshot = hotkey.Copy();
+                entry = _data[snapshot] = new Entry { Id = ++_lastId, Hotkey = snapshot };
+                User32.RegisterHotKey(_window.Handle, entry.Id, snapshot.GetInteropModifiers(), (uint)snapshot.Key);
             }
 
             entry.RefCount++;

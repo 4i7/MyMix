@@ -51,6 +51,7 @@ function Assert-NotContains([string]$RelativePath, [string]$Needle) {
 . (Resolve-RepoPath 'tools/Optimize-MyMix/06-tray.ps1')
 . (Resolve-RepoPath 'tools/Optimize-MyMix/07-output-trim.ps1')
 . (Resolve-RepoPath 'tools/Optimize-MyMix/08-viewmodel-lifetime.ps1')
+. (Resolve-RepoPath 'tools/Optimize-MyMix/08b-flyout-subscriptions.ps1')
 . (Resolve-RepoPath 'tools/Optimize-MyMix/09-icon-cache.ps1')
 . (Resolve-RepoPath 'tools/Optimize-MyMix/10-appinfo-cache.ps1')
 . (Resolve-RepoPath 'tools/Optimize-MyMix/11-audio-callback-coalescing.ps1')
@@ -63,6 +64,7 @@ function Assert-NotContains([string]$RelativePath, [string]$Needle) {
 . (Resolve-RepoPath 'tools/Optimize-MyMix/18-settings-ui-fix.ps1')
 . (Resolve-RepoPath 'tools/Optimize-MyMix/19-display-volume-curve.ps1')
 . (Resolve-RepoPath 'tools/Optimize-MyMix/20-shared-volume-step.ps1')
+. (Resolve-RepoPath 'tools/Optimize-MyMix/21-hotkey-edit-isolation.ps1')
 
 Write-Text '.mymix-optimized' "version=5`npeak_meter=30fps-visible-aggregate-smoothed-single-binding`ntrace_release=disabled`naddons=removed`nchannels=removed`nlocales=neutral+ja-JP`nvm_lifetime=explicit-dispose`nicon_cache=bounded-frozen`nappinfo_cache=per-process`naudio_callbacks=coalesced`npublic_hardening=unbranded-icons-safe-finalizer-smoke-test`nprocess_watcher=event-driven-process-exit-disposable-registrations`ncontrol_shortcuts=mute-cycle-output-configurable-step`nvolume_control=logarithmic-3.5-display-step`nvolume_step=shared-tray-and-slider`nstartup=opt-in-hkcu-run`n"
 

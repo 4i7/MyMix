@@ -109,6 +109,11 @@ jobs:
         shell: powershell
         run: .\tools\Test-AppInfoCacheLifetime.ps1
 
+      - &release-behavior
+        name: Validate settings, hotkey editing and flyout subscriptions
+        shell: powershell
+        run: .\tools\Test-MyMixBehavior.ps1
+
       - &release-smoke
         name: Smoke test MyMix startup
         shell: powershell
@@ -310,6 +315,7 @@ jobs:
       - *release-build
       - *release-watcher
       - *release-appinfo
+      - *release-behavior
       - *release-smoke
       - *release-package
 

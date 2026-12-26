@@ -87,7 +87,7 @@ $themeInfoMarker = '[assembly: ThemeInfo('
 $themeInfoIndex = $assemblyInfo.IndexOf($themeInfoMarker, [StringComparison]::Ordinal)
 if ($themeInfoIndex -lt 0) { throw 'ThemeInfo marker not found in AssemblyInfo.cs.' }
 $assemblyInfo = $assemblyInfo.Insert($themeInfoIndex, $versionAttributes)
-Write-Text $assemblyInfoPath $assemblyInfo
+Write-Text $assemblyInfoPath ($assemblyInfo.TrimEnd([char[]]"`r`n") + "`r`n")
 
 $projectPath = 'EarTrumpet/MyMix.csproj'
 $project = Read-Text $projectPath

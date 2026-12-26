@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../../EarTrumpet/BindableBase.cs" Link="BindableBase.cs" />
+    <Compile Include="../../../EarTrumpet/UI/ViewModels/ModalDialogViewModel.cs" Link="ModalDialogViewModel.cs" />
+    <Compile Include="../../../EarTrumpet/UI/ViewModels/FlyoutViewModel.cs" Link="FlyoutViewModel.cs" />
+    <Compile Include="../../../EarTrumpet/UI/Helpers/FlyoutViewState.cs" Link="FlyoutViewState.cs" />
+    <Compile Include="../../../EarTrumpet/UI/Helpers/RelayCommand.cs" Link="RelayCommand.cs" />
+  </ItemGroup>
+</Project>

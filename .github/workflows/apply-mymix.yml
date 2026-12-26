@@ -88,6 +88,10 @@ jobs:
         shell: powershell
         run: .\tools\Test-AppInfoCacheLifetime.ps1
 
+      - name: Validate settings, hotkey editing and flyout subscriptions
+        shell: powershell
+        run: .\tools\Test-MyMixBehavior.ps1
+
       - name: Smoke test MyMix startup
         shell: powershell
         run: .\tools\Smoke-TestMyMix.ps1

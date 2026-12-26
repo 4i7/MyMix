@@ -177,6 +177,7 @@ foreach ($workflow in $workflows) {
     Assert-Contains $workflow 'microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57'
     Assert-Contains $workflow '.\tools\Test-ProcessWatcherLifetime.ps1'
     Assert-Contains $workflow '.\tools\Test-AppInfoCacheLifetime.ps1'
+    Assert-Contains $workflow '.\tools\Test-MyMixBehavior.ps1'
     Assert-Contains $workflow '.\tools\Smoke-TestMyMix.ps1'
 }
 Assert-Contains '.github/workflows/update-from-eartrumpet.yml' 'Verify regeneration matches committed MyMix source'

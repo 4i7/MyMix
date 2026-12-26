@@ -231,11 +231,12 @@ if ($mutex -notmatch '(?m)^using System;') {
 if ($mutex -notmatch 'MYMIX_MUTEX_SUFFIX') {
     $mutexReplacement = @'
 $1
+
             var testSuffix = Environment.GetEnvironmentVariable("MYMIX_MUTEX_SUFFIX");
             if (!string.IsNullOrWhiteSpace(testSuffix)) mutexName += "-" + testSuffix;
 '@
     $mutex = [regex]::Replace($mutex,
-        '(?m)^(\s*var mutexName = \$"Local\\\\\{assembly\.GetName\(\)\.Name\}-0e510f7b-aed2-40b0-ad72-d2d3fdc89a02";\s*)$',
+        '(?m)^([ \t]*var mutexName = \$"Local\\\\\{assembly\.GetName\(\)\.Name\}-0e510f7b-aed2-40b0-ad72-d2d3fdc89a02";)[ \t]*(?:\r?\n[ \t]*(?=\r?$))?\r?$',
         $mutexReplacement)
 }
 Write-Text $mutexPath $mutex
@@ -263,7 +264,7 @@ $1
             }
 '@
     $app = [regex]::Replace($app,
-        '(?m)^(\s*_trayIcon\.IsVisible = true;\s*)$',
+        '(?m)^([ \t]*_trayIcon\.IsVisible = true;[ \t]*)\r?$',
         $trayReplacement)
 }
 $app = [regex]::Replace($app, '(?ms)        private bool IsCriticalFontLoadFailure\(Exception ex\)\s*\{.*?\n        \}', @'
