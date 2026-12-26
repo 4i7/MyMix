@@ -222,18 +222,97 @@ jobs:
           }
 
       - name: Observe paired fresh-process smoke and hidden idle
+        id: observe
         timeout-minutes: 12
         shell: pwsh
         run: |
           Set-StrictMode -Version Latest
           $PSNativeCommandUseErrorActionPreference = $false
-          if (Get-Process -Name MyMix -ErrorAction SilentlyContinue) { throw 'A pre-existing MyMix process makes the run unsafe and invalid.' }
-          $settings = 'HKCU:\Software\MyMix'
-          $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-          if ((Test-Path -LiteralPath $settings) -or
-              (Get-ItemPropertyValue -LiteralPath $runKey -Name MyMix -ErrorAction SilentlyContinue)) {
-            throw 'Pre-existing MyMix settings/startup entry in the disposable profile; refusing measurement.'
+
+          function Assert-PristineProfile($registryRoot, [string]$phase) {
+            $settings = $null
+            $startup = $null
+            try {
+              # Read-only open; absence of the key or of a named value is normal.
+              # An access/other registry error must propagate, not look like absence.
+              $settings = $registryRoot.OpenSubKey('Software\MyMix', $false)
+              $startup = $registryRoot.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Run', $false)
+              $settingsPresent = $null -ne $settings
+              $startupPresent = $null -ne $startup -and @($startup.GetValueNames()) -icontains 'MyMix'
+              if ($settingsPresent -or $startupPresent) {
+                throw "$phase MyMix profile guard failed (settings key present=$settingsPresent, startup value present=$startupPresent)."
+              }
+            }
+            finally {
+              try { if ($null -ne $startup) { $startup.Dispose() } }
+              finally { if ($null -ne $settings) { $settings.Dispose() } }
+            }
           }
+
+          function Assert-EmptyProcessList([object[]]$processes, [string]$phase) {
+            try {
+              if ($processes.Count -ne 0) { throw "$phase found a MyMix process; refusing or rejecting measurement." }
+            }
+            finally {
+              foreach ($process in $processes) { $process.Dispose() }
+            }
+          }
+
+          function Assert-NoMyMixProcesses([string]$phase) {
+            # Missing processes are an empty array, not a cmdlet error.
+            Assert-EmptyProcessList @([Diagnostics.Process]::GetProcessesByName('MyMix')) $phase
+          }
+
+          function Save-HarnessEvidence([string]$json, [int]$harnessExit, [string]$reportPath, [string]$outputPath) {
+            try { $report = ConvertFrom-Json -InputObject $json -ErrorAction Stop }
+            catch { throw "Harness did not emit valid JSON; exit $harnessExit." }
+            if ($report -isnot [pscustomobject] -or $report.SchemaVersion -ne 1 -or $report.Success -isnot [bool] -or
+                $report.Results -isnot [array] -or $report.Binaries -isnot [array]) {
+              throw 'Harness JSON envelope is invalid.'
+            }
+
+            # Keep the observed report locally and log raw numeric evidence before
+            # any post-measurement guard can fail. It is not yet accepted.
+            [IO.File]::WriteAllText($reportPath, $json, (New-Object System.Text.UTF8Encoding($false)))
+            $reportHash = (Get-FileHash -LiteralPath $reportPath -Algorithm SHA256).Hash
+            "report_saved=true" | Out-File -FilePath $outputPath -Encoding utf8 -Append
+            "report_sha256=$reportHash" | Out-File -FilePath $outputPath -Encoding utf8 -Append
+            [pscustomobject]@{
+              Record = 'MYMIX_BENCHMARK_OBSERVED'
+              Acceptance = 'UNACCEPTED'
+              ReportSha256 = $reportHash
+              HarnessExit = $harnessExit
+              HarnessSuccess = $report.Success
+              Binaries = @($report.Binaries | Select-Object Label, Reference, Sha256)
+              ObservedRuns = @($report.Results).Count
+            } | ConvertTo-Json -Depth 5 -Compress
+            foreach ($run in $report.Results) {
+              [pscustomobject]@{
+                Record = 'MYMIX_BENCHMARK_RAW_RUN'
+                Acceptance = 'UNACCEPTED'
+                ReportSha256 = $reportHash
+                Label = $run.Label
+                Round = $run.Round
+                Mode = $run.Mode
+                Status = $run.Status
+                ExitCode = $run.ExitCode
+                SmokeSpawnToExitMs = $run.SmokeSpawnToExitMs
+                Cleanup = $run.Cleanup
+                Steady = if ($null -ne $run.Steady) {
+                  $run.Steady | Select-Object Samples, WindowMs, CpuDeltaMs, CpuPercentOneLogicalProcessor, PrivateBytesP50, PrivateBytesP95, WorkingSetBytesP50, WorkingSetBytesP95, HandlesP50, HandlesP95
+                } else { $null }
+                Samples = @($run.Samples | Select-Object ElapsedMs, Phase, PrivateBytes, WorkingSetBytes, CpuMs, Handles, Threads)
+              } | ConvertTo-Json -Depth 6 -Compress
+            }
+            if ($harnessExit -ne 0 -or -not $report.Success) {
+              @($report.Results | Where-Object Status -ne 'ok' | Select-Object Label, Round, Mode, Status, Error, Cleanup) | ConvertTo-Json -Depth 4
+              throw "Harness reported failure; exit $harnessExit."
+            }
+            "harness_success=true" | Out-File -FilePath $outputPath -Encoding utf8 -Append
+          }
+
+          Assert-NoMyMixProcesses 'Pre-measurement'
+          Assert-PristineProfile ([Microsoft.Win32.Registry]::CurrentUser) 'Pre-measurement'
           $baseline = Join-Path $env:GITHUB_WORKSPACE 'bench-baseline/Build/Release/MyMix.exe'
           $candidate = Join-Path $env:GITHUB_WORKSPACE 'bench-candidate/Build/Release/MyMix.exe'
           $harness = Join-Path $env:GITHUB_WORKSPACE 'bench-candidate/tools/Measure-MyMixProcess.ps1'
@@ -247,24 +326,35 @@ jobs:
               (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash -cne $env:BUILT_CANDIDATE_HASH) {
             throw 'Build artifact hash changed before measurement.'
           }
-          $raw = & pwsh -NoLogo -NoProfile -NonInteractive -File $harness -Baseline $baseline -BaselineRef $env:BASELINE_SHA -Candidate $candidate -CandidateRef $env:CANDIDATE_SHA -IsolatedTestProfile -Runs ([int]$env:PAIRS) -WarmSeconds ([int]$env:WARM_SECONDS) -Samples ([int]$env:STEADY_SAMPLES) -IntervalMs ([int]$env:INTERVAL_MS) -SmokeTimeoutMs 15000
-          $harnessExit = $LASTEXITCODE
-          $json = $raw -join [Environment]::NewLine
-          try { $report = ConvertFrom-Json -InputObject $json -ErrorAction Stop } catch { throw "Harness did not emit valid JSON; exit $harnessExit." }
-          if ($harnessExit -ne 0 -or -not $report.Success) {
-            @($report.Results | Where-Object Status -ne 'ok' | Select-Object Label, Round, Mode, Status, Error, Cleanup) | ConvertTo-Json -Depth 4
-            throw "Harness reported failure; exit $harnessExit."
-          }
-          if (Get-Process -Name MyMix -ErrorAction SilentlyContinue) { throw 'Normal benchmark did not clean up its own processes.' }
-          if ((Test-Path -LiteralPath $settings) -or
-              (Get-ItemPropertyValue -LiteralPath $runKey -Name MyMix -ErrorAction SilentlyContinue)) {
-            throw 'MyMix profile settings/startup registration changed; do not compare potentially unequal profile states.'
-          }
           $reportPath = Join-Path $env:RUNNER_TEMP ("mymix-benchmark-" + $env:GITHUB_RUN_ID + "-" + $env:GITHUB_RUN_ATTEMPT + ".json")
-          [IO.File]::WriteAllText($reportPath, $json, (New-Object System.Text.UTF8Encoding($false)))
+          "measurement_started=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          try {
+            $raw = & pwsh -NoLogo -NoProfile -NonInteractive -File $harness -Baseline $baseline -BaselineRef $env:BASELINE_SHA -Candidate $candidate -CandidateRef $env:CANDIDATE_SHA -IsolatedTestProfile -Runs ([int]$env:PAIRS) -WarmSeconds ([int]$env:WARM_SECONDS) -Samples ([int]$env:STEADY_SAMPLES) -IntervalMs ([int]$env:INTERVAL_MS) -SmokeTimeoutMs 15000
+            $harnessExit = $LASTEXITCODE
+            $json = $raw -join [Environment]::NewLine
+            Save-HarnessEvidence $json $harnessExit $reportPath $env:GITHUB_OUTPUT
+          }
+          finally {
+            # Run cleanup/profile checks even on a reported or parsing failure.
+            try {
+              Assert-NoMyMixProcesses 'Post-measurement'
+              Assert-PristineProfile ([Microsoft.Win32.Registry]::CurrentUser) 'Post-measurement'
+              "post_guards_pass=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+              Write-Host 'Post-measurement process and profile guards passed.'
+            }
+            catch {
+              "post_guards_pass=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+              Write-Host "Post-measurement guard failed: $($_.Exception.Message)"
+              throw
+            }
+          }
 
       - name: Validate and report paired aggregates (logs only)
+        id: aggregate
+        if: always() && !cancelled() && steps.observe.outputs.report_saved == 'true' && steps.observe.outputs.harness_success == 'true'
         shell: pwsh
+        env:
+          OBSERVED_REPORT_SHA256: ${{ steps.observe.outputs.report_sha256 }}
         run: |
           Set-StrictMode -Version Latest
           function Median([double[]]$values) {
@@ -275,6 +365,8 @@ jobs:
             return ($ordered[$mid - 1] + $ordered[$mid]) / 2.0
           }
           $reportPath = Join-Path $env:RUNNER_TEMP ("mymix-benchmark-" + $env:GITHUB_RUN_ID + "-" + $env:GITHUB_RUN_ATTEMPT + ".json")
+          $reportHash = (Get-FileHash -LiteralPath $reportPath -Algorithm SHA256).Hash
+          if ($reportHash -cne $env:OBSERVED_REPORT_SHA256) { throw 'Observed report changed before aggregation.' }
           $report = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($reportPath))
           $harness = Join-Path $env:GITHUB_WORKSPACE 'bench-candidate/tools/Measure-MyMixProcess.ps1'
           if ((Get-FileHash -LiteralPath $harness -Algorithm SHA256).Hash -cne $env:CHECKOUT_HARNESS_SHA256 -or
@@ -350,6 +442,9 @@ jobs:
             }
           }
           [pscustomobject]@{
+            Record = 'MYMIX_BENCHMARK_AGGREGATE'
+            Acceptance = 'PROVISIONAL'
+            ReportSha256 = $reportHash
             SchemaVersion = 1
             BaselineCommit = $env:BASELINE_SHA
             CandidateCommit = $env:CANDIDATE_SHA
@@ -371,3 +466,36 @@ jobs:
             Aggregates = $aggregate
             Limitations = @($report.Limitations) + @('Disposable CI VM may have no representative audio endpoints; not proof of actual user hardware, UI, audio-session churn, or hotplug.')
           } | ConvertTo-Json -Depth 8
+          "validated_report_sha256=$reportHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Record final measurement acceptance
+        if: always() && !cancelled() && steps.observe.outputs.measurement_started == 'true'
+        shell: pwsh
+        env:
+          OBSERVE_OUTCOME: ${{ steps.observe.outcome }}
+          POST_GUARDS_PASS: ${{ steps.observe.outputs.post_guards_pass }}
+          AGGREGATE_OUTCOME: ${{ steps.aggregate.outcome }}
+          OBSERVED_REPORT_SHA256: ${{ steps.observe.outputs.report_sha256 }}
+          VALIDATED_REPORT_SHA256: ${{ steps.aggregate.outputs.validated_report_sha256 }}
+        run: |
+          Set-StrictMode -Version Latest
+          $accepted = $env:OBSERVE_OUTCOME -eq 'success' -and $env:POST_GUARDS_PASS -eq 'true' -and
+                      $env:AGGREGATE_OUTCOME -eq 'success' -and
+                      $env:OBSERVED_REPORT_SHA256 -match '^[0-9A-F]{64}$' -and
+                      $env:OBSERVED_REPORT_SHA256 -ceq $env:VALIDATED_REPORT_SHA256
+          if ($accepted) {
+            $reportPath = Join-Path $env:RUNNER_TEMP ("mymix-benchmark-" + $env:GITHUB_RUN_ID + "-" + $env:GITHUB_RUN_ATTEMPT + ".json")
+            try { $accepted = (Get-FileHash -LiteralPath $reportPath -Algorithm SHA256).Hash -ceq $env:VALIDATED_REPORT_SHA256 }
+            catch { $accepted = $false }
+          }
+          [pscustomobject]@{
+            Record = 'MYMIX_BENCHMARK_ACCEPTANCE'
+            Acceptance = if ($accepted) { 'ACCEPTED' } else { 'REJECTED' }
+            ReportSha256 = $env:OBSERVED_REPORT_SHA256
+            BaselineCommit = $env:BASELINE_SHA
+            CandidateCommit = $env:CANDIDATE_SHA
+            ObserveOutcome = $env:OBSERVE_OUTCOME
+            PostGuardsPass = $env:POST_GUARDS_PASS
+            AggregateOutcome = $env:AGGREGATE_OUTCOME
+          } | ConvertTo-Json -Compress
+          if (-not $accepted) { throw 'Benchmark evidence is not accepted; inspect the observation, aggregate, and post-measurement guards.' }
