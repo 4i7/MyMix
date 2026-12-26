@@ -1,4 +1,4 @@
-﻿using EarTrumpet.UI.Helpers;
+using EarTrumpet.UI.Helpers;
 using EarTrumpet.Interop.Helpers;
 using System;
 using System.Collections.ObjectModel;
@@ -328,7 +328,7 @@ namespace EarTrumpet.UI.ViewModels
             {
                 if (!_winRect.Contains(new Point(e.X, e.Y)))
                 {
-                    existing.IncrementVolume(Math.Sign(e.Delta) * 2);
+                    existing.IncrementVolume(Math.Sign(e.Delta) * _settings.VolumeStep);
                     return -1;
                 }
             }
