@@ -216,12 +216,18 @@ namespace EarTrumpet.DataModel.WindowsAudio.Internal
         private void MovedSession_PropertyChanged(object sender, System.ComponentModel.PropertyChangedEventArgs e)
         {
             var session = (IAudioDeviceSession)sender;
+            if (e.PropertyName != nameof(session.State)) return;
 
-            if (e.PropertyName == nameof(session.State) && session.State == SessionState.Active)
+            var state = session.State;
+            if (state != SessionState.Active && state != SessionState.Expired) return;
+
+            // A moved stream is hidden, not immortal. Forget terminal streams and ignore
+            // notifications for a stream that is no longer in this collection.
+            if (!_movedSessions.Remove(session)) return;
+            session.PropertyChanged -= MovedSession_PropertyChanged;
+
+            if (state == SessionState.Active)
             {
-                _movedSessions.Remove(session);
-                session.PropertyChanged -= MovedSession_PropertyChanged;
-
                 AddSession(session);
             }
         }

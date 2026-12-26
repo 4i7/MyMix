@@ -103,21 +103,28 @@ namespace EarTrumpet.UI.ViewModels
 
         public void OnLostFocus(object sender, RoutedEventArgs e)
         {
-            // Disallow e.g. Alt+None modifier-only hotkeys.
-            if (_hotkey.Key == System.Windows.Forms.Keys.None &&
-                _hotkey.Modifiers != System.Windows.Forms.Keys.None)
+            try
             {
-                _hotkey.Modifiers = System.Windows.Forms.Keys.None;
-                SetHotkeyText();
-            }
+                // Disallow e.g. Alt+None modifier-only hotkeys.
+                if (_hotkey.Key == System.Windows.Forms.Keys.None &&
+                    _hotkey.Modifiers != System.Windows.Forms.Keys.None)
+                {
+                    _hotkey.Modifiers = System.Windows.Forms.Keys.None;
+                    SetHotkeyText();
+                }
 
-            if (!_hotkey.Equals(_savedHotkey))
-            {
-                // Transfer a snapshot, not the editor's repeatedly reused object.
-                _save(_hotkey.Copy());
-                _savedHotkey = _hotkey.Copy();
+                if (!_hotkey.Equals(_savedHotkey))
+                {
+                    // Transfer a snapshot, not the editor's repeatedly reused object.
+                    _save(_hotkey.Copy());
+                    _savedHotkey = _hotkey.Copy();
+                }
             }
-            HotkeyManager.Current.Resume();
+            finally
+            {
+                // A failed save must not leave every native shortcut paused.
+                HotkeyManager.Current.Resume();
+            }
         }
 
         public void OnGotFocus(object sender, RoutedEventArgs e)

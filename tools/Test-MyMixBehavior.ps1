@@ -22,6 +22,12 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Hotkey editing regression.' }
     & dotnet run --project (Join-Path $PSScriptRoot 'tests\FlyoutSubscriptions\FlyoutSubscriptions.csproj') --configuration Release
     if ($LASTEXITCODE -ne 0) { throw 'Flyout subscription regression.' }
+    # Run these independently in PowerShell 7 so their Add-Type assemblies cannot
+    # collide with an earlier fixture or with Windows PowerShell 5.1's .NET Framework.
+    & pwsh -NoLogo -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'Test-MovedSessionExpiry.ps1')
+    if ($LASTEXITCODE -ne 0) { throw 'Moved-session expiry regression.' }
+    & pwsh -NoLogo -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'Measure-MyMixProcess.ps1') -SelfTest
+    if ($LASTEXITCODE -ne 0) { throw 'Measurement harness self-test regression.' }
 }
 finally {
     Remove-Item -LiteralPath $testRoot -Recurse -Force
