@@ -170,17 +170,23 @@ jobs:
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $archive = [IO.Compression.ZipFile]::OpenRead($zip)
           try {
-            $names = @($archive.Entries | ForEach-Object { $_.FullName.Replace('\', '/') })
+            # Windows PowerShell can store ZIP paths with backslashes. Use the
+            # actual unique entry selected by its normalized name for every hash.
+            $requiredEntries = @{}
             foreach ($name in @('MyMix.exe', 'MyMix.exe.config', 'LICENSE', 'README.md', 'PRIVACY.md', 'THIRD_PARTY_NOTICES.md', 'ja-JP/MyMix.resources.dll')) {
-              if ($names -cnotcontains $name) { throw "Missing package entry: $name" }
+              $matches = @($archive.Entries | Where-Object { $_.FullName.Replace('\', '/') -ieq $name })
+              if ($matches.Count -eq 0) { throw "Missing package entry: $name" }
+              if ($matches.Count -ne 1) { throw "Ambiguous package entry: $name" }
+              if ($matches[0].FullName.Replace('\', '/') -cne $name) { throw "Noncanonical package entry: $name" }
+              $requiredEntries[$name] = $matches[0]
             }
-            $packagedExe = $archive.GetEntry('MyMix.exe').Open()
+            $packagedExe = $requiredEntries['MyMix.exe'].Open()
             try {
               if ((Get-FileHash -InputStream $packagedExe -Algorithm SHA256).Hash -cne $exeHash) {
                 throw 'Packaged executable does not match verified build output.'
               }
             } finally { $packagedExe.Dispose() }
-            $packagedJa = $archive.GetEntry('ja-JP/MyMix.resources.dll').Open()
+            $packagedJa = $requiredEntries['ja-JP/MyMix.resources.dll'].Open()
             try {
               if ((Get-FileHash -InputStream $packagedJa -Algorithm SHA256).Hash -cne $jaHash) {
                 throw 'Packaged Japanese resource does not match verified build output.'
