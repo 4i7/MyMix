@@ -1,0 +1,290 @@
+name: Benchmark MyMix process memory
+
+# Deliberately manual only. Use standard free public-repository Windows runners.
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: mymix-process-benchmark
+  cancel-in-progress: false
+
+jobs:
+  measure:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == '4i7/MyMix' && toJSON(github.event.repository.private) == 'false'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      BASELINE_SHA: a35f9b14dbfa519b849df67cf4a834a2a4646bf8
+      CANDIDATE_SHA: 9445982a84373bff9969c4e75a6fca657c58a457
+      BENCHMARK_SCRIPT_GIT_BLOB: b55f5993538dfcda7c0a6a22191dbd360e184eb0
+      BENCHMARK_SCRIPT_CANONICAL_SHA256: E99FE53801666A3F607B88EB2B21FDF1DEF180E3EEFC04C08C09B26C30149F8B
+      BENCHMARK_SCRIPT_CRLF_SHA256: C775D202F3D2435B3BDAB3D85530929E1D5195DF52387C9F3E70887333E6A9AB
+      PAIRS: '4'
+      WARM_SECONDS: '45'
+      STEADY_SAMPLES: '15'
+      INTERVAL_MS: '1000'
+
+    steps:
+      - name: Require public standard runner
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') {
+            throw 'Expected a disposable standard GitHub-hosted Windows runner.'
+          }
+          if ($env:BASELINE_SHA -notmatch '^[0-9a-f]{40}$' -or
+              $env:CANDIDATE_SHA -notmatch '^[0-9a-f]{40}$' -or
+              $env:BASELINE_SHA -eq $env:CANDIDATE_SHA) {
+            throw 'Invalid pinned benchmark commits.'
+          }
+
+      - name: Checkout exact baseline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BASELINE_SHA }}
+          path: bench-baseline
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Checkout exact accepted candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          path: bench-candidate
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify exact commits and accepted main ancestry
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          $baseline = Join-Path $env:GITHUB_WORKSPACE 'bench-baseline'
+          $candidate = Join-Path $env:GITHUB_WORKSPACE 'bench-candidate'
+          foreach ($item in @(@{ Root = $baseline; Sha = $env:BASELINE_SHA }, @{ Root = $candidate; Sha = $env:CANDIDATE_SHA })) {
+            $head = (git -C $item.Root rev-parse HEAD).Trim()
+            if ($LASTEXITCODE -ne 0 -or $head -cne $item.Sha) { throw 'Checkout SHA mismatch.' }
+          }
+          git -C $candidate merge-base --is-ancestor $env:CANDIDATE_SHA refs/remotes/origin/main
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate is not in accepted main history.' }
+          git -C $candidate merge-base --is-ancestor $env:BASELINE_SHA $env:CANDIDATE_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate is not descended from the fixed baseline.' }
+          $harness = Join-Path $candidate 'tools/Measure-MyMixProcess.ps1'
+          if (-not (Test-Path -LiteralPath $harness -PathType Leaf)) { throw 'Accepted commit lacks the benchmark harness.' }
+          Write-Output "Baseline commit: $env:BASELINE_SHA"
+          Write-Output "Candidate commit: $env:CANDIDATE_SHA"
+          # Identity is based on the committed blob, normalized by git's own
+          # .gitattributes rules. Record actual checkout bytes independently.
+          $treeBlob = (git -C $candidate rev-parse "$($env:CANDIDATE_SHA):tools/Measure-MyMixProcess.ps1").Trim()
+          if ($LASTEXITCODE -ne 0 -or $treeBlob -cne $env:BENCHMARK_SCRIPT_GIT_BLOB) { throw 'Pinned benchmark harness tree blob mismatch.' }
+          $checkoutBlob = (git -C $candidate hash-object --path=tools/Measure-MyMixProcess.ps1 $harness).Trim()
+          if ($LASTEXITCODE -ne 0 -or $checkoutBlob -cne $treeBlob) { throw 'Benchmark harness checkout content does not match the pinned Git blob.' }
+          $harnessHash = (Get-FileHash -LiteralPath $harness -Algorithm SHA256).Hash
+          if ($harnessHash -cne $env:BENCHMARK_SCRIPT_CANONICAL_SHA256 -and
+              $harnessHash -cne $env:BENCHMARK_SCRIPT_CRLF_SHA256) { throw 'Unexpected raw benchmark harness bytes.' }
+          "CHECKOUT_HARNESS_SHA256=$harnessHash" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Output "Candidate benchmark git blob: $checkoutBlob"
+          Write-Output "Candidate benchmark checkout SHA256: $harnessHash"
+
+      - name: Set up NuGet
+        uses: NuGet/setup-nuget@fd55a6f3b34392fa83fde1454582407d8c714123 # v4.0
+        with:
+          nuget-version: '7.9.0'
+
+      - name: Set up MSBuild
+        uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3
+
+      - name: Prepare ephemeral portable .NET Framework 4.6.2 references
+        shell: powershell
+        run: |
+          Set-StrictMode -Version Latest
+          $referenceRoot = Join-Path $env:RUNNER_TEMP ("mymix-benchmark-refasm-" + $env:GITHUB_RUN_ID + "-" + $env:GITHUB_RUN_ATTEMPT)
+          New-Item -ItemType Directory -Path $referenceRoot -ErrorAction Stop | Out-Null
+          nuget install Microsoft.NETFramework.ReferenceAssemblies.net462 -Version 1.0.3 -NonInteractive -DirectDownload -ExcludeVersion -OutputDirectory $referenceRoot
+          if ($LASTEXITCODE -ne 0) { throw 'Reference assembly restore failed.' }
+          $packageRoot = Join-Path $referenceRoot 'Microsoft.NETFramework.ReferenceAssemblies.net462'
+          $mscorlib = Get-ChildItem -LiteralPath $packageRoot -Recurse -Filter mscorlib.dll -File | Select-Object -First 1
+          if (-not $mscorlib) { throw 'net462 reference mscorlib.dll was not found.' }
+          $frameworkIdentifierDir = Split-Path $mscorlib.Directory.FullName -Parent
+          $targetFrameworkRoot = (Split-Path $frameworkIdentifierDir -Parent) + '\'
+          "MYMIX_TARGET_FRAMEWORK_ROOT=$targetFrameworkRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Build both Release x86 trees separately
+        timeout-minutes: 6
+        shell: powershell
+        run: |
+          Set-StrictMode -Version Latest
+          foreach ($item in @(@{ Folder = 'bench-baseline'; Sha = $env:BASELINE_SHA }, @{ Folder = 'bench-candidate'; Sha = $env:CANDIDATE_SHA })) {
+            $root = Join-Path $env:GITHUB_WORKSPACE $item.Folder
+            Push-Location -LiteralPath $root
+            try {
+              msbuild .\EarTrumpet\MyMix.csproj /m /p:Configuration=Release /p:Platform=x86 /p:TargetFrameworkRootPath="$env:MYMIX_TARGET_FRAMEWORK_ROOT"
+              if ($LASTEXITCODE -ne 0) { throw "Release x86 build failed: $($item.Folder)" }
+              if ((git rev-parse HEAD).Trim() -cne $item.Sha -or $LASTEXITCODE -ne 0) { throw 'Build changed commit identity.' }
+              git diff --quiet HEAD --
+              if ($LASTEXITCODE -ne 0) { throw 'Build changed tracked source.' }
+              $exe = Join-Path $root 'Build/Release/MyMix.exe'
+              if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Expected Release x86 executable was not built.' }
+              $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+              Write-Output "$($item.Folder) MyMix.exe SHA256: $hash"
+              $key = if ($item.Folder -eq 'bench-baseline') { 'BUILT_BASELINE_HASH' } else { 'BUILT_CANDIDATE_HASH' }
+              "$key=$hash" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            }
+            finally {
+              Pop-Location
+            }
+          }
+
+      - name: Observe paired fresh-process smoke and hidden idle
+        timeout-minutes: 12
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          $PSNativeCommandUseErrorActionPreference = $false
+          if (Get-Process -Name MyMix -ErrorAction SilentlyContinue) { throw 'A pre-existing MyMix process makes the run unsafe and invalid.' }
+          $settings = 'HKCU:\Software\MyMix'
+          $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          if ((Test-Path -LiteralPath $settings) -or
+              (Get-ItemPropertyValue -LiteralPath $runKey -Name MyMix -ErrorAction SilentlyContinue)) {
+            throw 'Pre-existing MyMix settings/startup entry in the disposable profile; refusing measurement.'
+          }
+          $baseline = Join-Path $env:GITHUB_WORKSPACE 'bench-baseline/Build/Release/MyMix.exe'
+          $candidate = Join-Path $env:GITHUB_WORKSPACE 'bench-candidate/Build/Release/MyMix.exe'
+          $harness = Join-Path $env:GITHUB_WORKSPACE 'bench-candidate/tools/Measure-MyMixProcess.ps1'
+          $harnessRoot = Join-Path $env:GITHUB_WORKSPACE 'bench-candidate'
+          $harnessBlob = (git -C $harnessRoot hash-object --path=tools/Measure-MyMixProcess.ps1 $harness).Trim()
+          if ($LASTEXITCODE -ne 0 -or $harnessBlob -cne $env:BENCHMARK_SCRIPT_GIT_BLOB -or
+              (Get-FileHash -LiteralPath $harness -Algorithm SHA256).Hash -cne $env:CHECKOUT_HARNESS_SHA256) {
+            throw 'Benchmark harness changed before measurement.'
+          }
+          if ((Get-FileHash -LiteralPath $baseline -Algorithm SHA256).Hash -cne $env:BUILT_BASELINE_HASH -or
+              (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash -cne $env:BUILT_CANDIDATE_HASH) {
+            throw 'Build artifact hash changed before measurement.'
+          }
+          $raw = & pwsh -NoLogo -NoProfile -NonInteractive -File $harness -Baseline $baseline -BaselineRef $env:BASELINE_SHA -Candidate $candidate -CandidateRef $env:CANDIDATE_SHA -IsolatedTestProfile -Runs ([int]$env:PAIRS) -WarmSeconds ([int]$env:WARM_SECONDS) -Samples ([int]$env:STEADY_SAMPLES) -IntervalMs ([int]$env:INTERVAL_MS) -SmokeTimeoutMs 15000
+          $harnessExit = $LASTEXITCODE
+          $json = $raw -join [Environment]::NewLine
+          try { $report = ConvertFrom-Json -InputObject $json -ErrorAction Stop } catch { throw "Harness did not emit valid JSON; exit $harnessExit." }
+          if ($harnessExit -ne 0 -or -not $report.Success) {
+            @($report.Results | Where-Object Status -ne 'ok' | Select-Object Label, Round, Mode, Status, Error, Cleanup) | ConvertTo-Json -Depth 4
+            throw "Harness reported failure; exit $harnessExit."
+          }
+          if (Get-Process -Name MyMix -ErrorAction SilentlyContinue) { throw 'Normal benchmark did not clean up its own processes.' }
+          if ((Test-Path -LiteralPath $settings) -or
+              (Get-ItemPropertyValue -LiteralPath $runKey -Name MyMix -ErrorAction SilentlyContinue)) {
+            throw 'MyMix profile settings/startup registration changed; do not compare potentially unequal profile states.'
+          }
+          $reportPath = Join-Path $env:RUNNER_TEMP ("mymix-benchmark-" + $env:GITHUB_RUN_ID + "-" + $env:GITHUB_RUN_ATTEMPT + ".json")
+          [IO.File]::WriteAllText($reportPath, $json, (New-Object System.Text.UTF8Encoding($false)))
+
+      - name: Validate and report paired aggregates (logs only)
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          function Median([double[]]$values) {
+            if ($values.Count -eq 0) { throw 'Cannot summarize an empty sample.' }
+            $ordered = @($values | Sort-Object)
+            $mid = [int][Math]::Floor($ordered.Count / 2)
+            if ($ordered.Count % 2 -eq 1) { return $ordered[$mid] }
+            return ($ordered[$mid - 1] + $ordered[$mid]) / 2.0
+          }
+          $reportPath = Join-Path $env:RUNNER_TEMP ("mymix-benchmark-" + $env:GITHUB_RUN_ID + "-" + $env:GITHUB_RUN_ATTEMPT + ".json")
+          $report = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($reportPath))
+          $harness = Join-Path $env:GITHUB_WORKSPACE 'bench-candidate/tools/Measure-MyMixProcess.ps1'
+          if ((Get-FileHash -LiteralPath $harness -Algorithm SHA256).Hash -cne $env:CHECKOUT_HARNESS_SHA256 -or
+              ($env:CHECKOUT_HARNESS_SHA256 -cne $env:BENCHMARK_SCRIPT_CRLF_SHA256 -and
+               $env:CHECKOUT_HARNESS_SHA256 -cne $env:BENCHMARK_SCRIPT_CANONICAL_SHA256)) {
+            throw 'Benchmark harness raw identity mismatch after benchmarking.'
+          }
+          $pairs = [int]$env:PAIRS
+          $samples = [int]$env:STEADY_SAMPLES
+          if ($report.SchemaVersion -ne 1 -or -not $report.Success -or
+              $report.WarmSeconds -ne [int]$env:WARM_SECONDS -or
+              $report.IntervalMs -ne [int]$env:INTERVAL_MS -or
+              $report.RequestedSamples -ne $samples -or @($report.Results).Count -ne 4*$pairs -or
+              @($report.Binaries).Count -ne 2) { throw 'Benchmark JSON contract mismatch.' }
+
+          foreach ($item in @(@{ Label = 'baseline'; Folder = 'bench-baseline'; Ref = $env:BASELINE_SHA; Hash = $env:BUILT_BASELINE_HASH },
+                              @{ Label = 'candidate'; Folder = 'bench-candidate'; Ref = $env:CANDIDATE_SHA; Hash = $env:BUILT_CANDIDATE_HASH })) {
+            $binaries = @($report.Binaries | Where-Object Label -eq $item.Label)
+            $exe = Join-Path $env:GITHUB_WORKSPACE ($item.Folder + '/Build/Release/MyMix.exe')
+            if ($binaries.Count -ne 1 -or $binaries[0].Reference -cne $item.Ref -or
+                $binaries[0].Sha256 -cne $item.Hash -or
+                $binaries[0].Path -ne (Resolve-Path -LiteralPath $exe).Path -or
+                (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -cne $item.Hash) {
+              throw 'Executable identity mismatch after benchmarking.'
+            }
+          }
+
+          $metrics = @('PrivateBytesP50', 'PrivateBytesP95', 'WorkingSetBytesP50', 'WorkingSetBytesP95',
+                       'HandlesP50', 'HandlesP95', 'CpuPercentOneLogicalProcessor', 'SmokeSpawnToExitMs')
+          $runSummaries = @()
+          for ($round = 1; $round -le $pairs; $round++) {
+            $expectedLabels = if ($round % 2 -eq 1) { @('baseline','candidate') } else { @('candidate','baseline') }
+            $runs = @($report.Results | Where-Object Round -eq $round)
+            if ($runs.Count -ne 4) { throw 'Incomplete round.' }
+            for ($i = 0; $i -lt 2; $i++) {
+              $label = $expectedLabels[$i]
+              $smoke = $runs[2*$i]
+              $idle = $runs[2*$i+1]
+              if ($smoke.Label -ne $label -or $idle.Label -ne $label -or
+                  $smoke.Mode -ne 'smoke' -or $idle.Mode -ne 'normalHiddenIdle' -or
+                  $smoke.Status -ne 'ok' -or $idle.Status -ne 'ok' -or
+                  $smoke.ExitCode -ne 0 -or $smoke.SmokeSpawnToExitMs -le 0 -or $smoke.Cleanup -ne 'none' -or
+                  $idle.Cleanup -ne 'forcedOwnProcess' -or $idle.Steady.Samples -ne $samples -or
+                  @($idle.Samples | Where-Object Phase -eq 'steady').Count -ne $samples) {
+                throw 'Incomplete, reordered, failed or invalid round evidence.'
+              }
+              $row = [ordered]@{Round=$round; Label=$label}
+              foreach ($metric in $metrics) {
+                $value = if ($metric -eq 'SmokeSpawnToExitMs') { $smoke.SmokeSpawnToExitMs } else { $idle.Steady.$metric }
+                if ($null -eq $value -or [double]::IsNaN([double]$value) -or [double]::IsInfinity([double]$value) -or [double]$value -lt 0) { throw 'Invalid metric.' }
+                $row[$metric] = [double]$value
+              }
+              $runSummaries += [pscustomobject]$row
+            }
+          }
+          $aggregate = [ordered]@{}
+          foreach ($metric in $metrics) {
+            $base = @($runSummaries | Where-Object Label -eq 'baseline' | Sort-Object Round)
+            $next = @($runSummaries | Where-Object Label -eq 'candidate' | Sort-Object Round)
+            if ($base.Count -ne $pairs -or $next.Count -ne $pairs) { throw 'Unpaired results.' }
+            $deltas = @()
+            $percents = @()
+            for ($i = 0; $i -lt $pairs; $i++) {
+              $delta = $next[$i].$metric - $base[$i].$metric
+              $deltas += $delta
+              if ($base[$i].$metric -gt 0) { $percents += 100.0*$delta/$base[$i].$metric }
+            }
+            $aggregate[$metric] = @{
+              BaselineMedianOfRuns = Median @($base | ForEach-Object { $_.$metric })
+              CandidateMedianOfRuns = Median @($next | ForEach-Object { $_.$metric })
+              PairedMedianDeltaCandidateMinusBaseline = Median $deltas
+              PairedMedianPercent = $(if ($percents.Count -eq $pairs) { Median $percents } else { $null })
+            }
+          }
+          [pscustomobject]@{
+            SchemaVersion = 1
+            BaselineCommit = $env:BASELINE_SHA
+            CandidateCommit = $env:CANDIDATE_SHA
+            BaselineExeSha256 = $env:BUILT_BASELINE_HASH
+            CandidateExeSha256 = $env:BUILT_CANDIDATE_HASH
+            BenchmarkScriptGitBlob = $env:BENCHMARK_SCRIPT_GIT_BLOB
+            BenchmarkScriptCanonicalSha256 = $env:BENCHMARK_SCRIPT_CANONICAL_SHA256
+            BenchmarkScriptCheckoutSha256 = $env:CHECKOUT_HARNESS_SHA256
+            Runner = 'github-hosted/windows-2025'
+            OS = $report.OS
+            LogicalProcessors = $report.LogicalProcessors
+            PowerShellVersion = $report.PowerShellVersion
+            Pairs = $pairs
+            WarmSeconds = $report.WarmSeconds
+            SteadySamples = $samples
+            IntervalMs = $report.IntervalMs
+            MetricAggregation = 'Median across run summaries; paired delta uses same-round candidate minus baseline. Run-level p50/p95 are not cross-run percentiles.'
+            RunSummaries = $runSummaries
+            Aggregates = $aggregate
+            Limitations = @($report.Limitations) + @('Disposable CI VM may have no representative audio endpoints; not proof of actual user hardware, UI, audio-session churn, or hotplug.')
+          } | ConvertTo-Json -Depth 8
